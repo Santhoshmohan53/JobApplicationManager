@@ -1,0 +1,70 @@
+"""
+Application configuration management using pydantic-settings.
+"""
+from pathlib import Path
+from typing import Optional
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+class Settings(BaseSettings):
+    # Application Info
+    APP_NAME: str = "JobApplicationManager"
+    APP_ENV: str = "development"
+    APP_HOST: str = "127.0.0.1"
+    APP_PORT: int = 8089
+
+    # Database
+    DATABASE_URL: str = f"sqlite:///{BASE_DIR / 'data' / 'database' / 'job_manager.db'}"
+
+    # Directory Paths
+    DATA_DIR: Path = BASE_DIR / "data"
+    CV_STORAGE_DIR: Path = BASE_DIR / "data" / "cvs"
+    GENERATED_DOCS_DIR: Path = BASE_DIR / "data" / "generated"
+    BACKUP_DIR: Path = BASE_DIR / "data" / "backups"
+    BROWSER_PROFILES_DIR: Path = BASE_DIR / "data" / "browser_profiles"
+    LOG_DIR: Path = BASE_DIR / "logs"
+
+    # Logging
+    LOG_LEVEL: str = "INFO"
+    LOG_MAX_BYTES: int = 10 * 1024 * 1024  # 10MB
+    LOG_BACKUP_COUNT: int = 5
+
+    # AI / Ollama Provider
+    OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
+    OLLAMA_MODEL: str = "placeholder-benchmark-pending"
+    AI_TIMEOUT_SECONDS: float = 60.0
+    AI_MAX_RETRIES: int = 3
+
+    # Browser Automation
+    BROWSER_HEADLESS: bool = True
+    BROWSER_TIMEOUT_MS: int = 30000
+    BROWSER_MAX_RETRIES: int = 2
+
+    # Windows Credential Manager
+    CREDENTIAL_SERVICE_NAME: str = "JobApplicationManager"
+
+    # Scheduler
+    SCHEDULER_ENABLED: bool = False
+    SEARCH_SCHEDULE_CRON: str = "0 */6 * * *"
+
+    model_config = SettingsConfigDict(
+        env_file=str(BASE_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+    def ensure_directories(self) -> None:
+        """Ensure all required runtime directories exist."""
+        for path in [
+            self.DATA_DIR,
+            self.CV_STORAGE_DIR,
+            self.GENERATED_DOCS_DIR,
+            self.BACKUP_DIR,
+            self.BROWSER_PROFILES_DIR,
+            self.LOG_DIR,
+            (BASE_DIR / "data" / "database"),
+        ]:
+            path.mkdir(parents=True, exist_ok=True)
+
+settings = Settings()

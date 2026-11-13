@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Job Application Manager</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <!-- Sidebar Navigation -->
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <span style="color: var(--accent); font-size: 1.4rem;">💼</span>
+      <span>JobAppManager</span>
+    </div>
+    <ul class="sidebar-nav">
+      <li><a class="nav-item active" onclick="switchTab('overview')">📊 Overview</a></li>
+      <li><a class="nav-item" onclick="switchTab('discovery')">🔍 Job Discovery</a></li>
+      <li><a class="nav-item" onclick="switchTab('applications')">📋 Applications & Queue</a></li>
+      <li><a class="nav-item" onclick="switchTab('profile')">👤 Candidate Profile</a></li>
+      <li><a class="nav-item" onclick="switchTab('status')">⚙️ System & Backups</a></li>
+    </ul>
+    <div style="font-size: 0.75rem; color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 1rem;">
+      Local Native · Python 3.12<br>
+      Host: 127.0.0.1:8089
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="main-content">
+    <!-- OVERVIEW TAB -->
+    <section id="tab-overview">
+      <div class="header">
+        <h1>Overview & Metrics</h1>
+        <button class="btn btn-primary" onclick="refreshDashboard()">🔄 Refresh</button>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <span class="metric-title">Discovered Jobs</span>
+          <span class="metric-value" id="metric-jobs-total">0</span>
+        </div>
+        <div class="metric-card" style="border-left: 4px solid var(--warning);">
+          <span class="metric-title">Awaiting Approval</span>
+          <span class="metric-value" id="metric-apps-queued">0</span>
+        </div>
+        <div class="metric-card" style="border-left: 4px solid var(--accent);">
+          <span class="metric-title">Approved</span>
+          <span class="metric-value" id="metric-apps-approved">0</span>
+        </div>
+        <div class="metric-card" style="border-left: 4px solid var(--success);">
+          <span class="metric-title">Submitted</span>
+          <span class="metric-value" id="metric-apps-submitted">0</span>
+        </div>
+        <div class="metric-card" style="border-left: 4px solid var(--danger);">
+          <span class="metric-title">Requires Verification</span>
+          <span class="metric-value" id="metric-apps-verify">0</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">Interviews / Offers</span>
+          <span class="metric-value" id="metric-apps-interviews">0</span>
+        </div>
+      </div>
+
+      <div class="header">
+        <h2>Recent Applications Awaiting Decision</h2>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Job Title</th>
+              <th>Company</th>
+              <th>Score</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="overview-queue-table">
+            <tr><td colspan="5" style="text-align: center; color: var(--text-muted);">No pending applications</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- JOB DISCOVERY TAB -->
+    <section id="tab-discovery" style="display: none;">
+      <div class="header">
+        <h1>Job Discovery</h1>
+        <button class="btn btn-secondary" onclick="loadJobs()">🔍 Filter Results</button>
+      </div>
+
+      <div class="filters-bar">
+        <select id="filter-source" class="form-control">
+          <option value="">All Platforms</option>
+          <option value="linkedin">LinkedIn</option>
+          <option value="indeed">Indeed</option>
+          <option value="naukri_gulf">Naukri Gulf</option>
+          <option value="foundit">Foundit</option>
+        </select>
+        <input type="text" id="filter-location" class="form-control" placeholder="Filter by Location...">
+        <input type="number" id="filter-min-score" class="form-control" placeholder="Min Score (0-100)" min="0" max="100">
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th>Company</th>
+              <th>Location</th>
+              <th>Platform</th>
+              <th>Score</th>
+              <th>Duplicate?</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="jobs-table-body">
+            <tr><td colspan="7" style="text-align: center;">Loading jobs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- APPLICATIONS & QUEUE TAB -->
+    <section id="tab-applications" style="display: none;">
+      <div class="header">
+        <h1>Applications & Approval Queue</h1>
+        <div style="display: flex; gap: 0.5rem;">
+          <button class="btn btn-secondary" onclick="exportExcel()">📥 Export Excel</button>
+          <button class="btn btn-primary" onclick="loadApplications()">🔄 Refresh</button>
+        </div>
+      </div>
+
+      <div class="filters-bar">
+        <button class="btn btn-secondary active" id="btn-filter-all" onclick="filterApps('')">All</button>
+        <button class="btn btn-secondary" onclick="filterApps('QUEUED_FOR_APPROVAL')">Awaiting Approval</button>
+        <button class="btn btn-secondary" onclick="filterApps('APPROVED')">Approved</button>
+        <button class="btn btn-secondary" onclick="filterApps('SUBMITTED')">Submitted</button>
+        <button class="btn btn-secondary" onclick="filterApps('REQUIRES_VERIFICATION')">Requires Verification</button>
+      </div>
+
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Job Title</th>
+              <th>Company</th>
+              <th>Status</th>
+              <th>Match Score</th>
+              <th>Submission</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="applications-table-body">
+            <tr><td colspan="7" style="text-align: center;">Loading applications...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- CANDIDATE PROFILE TAB -->
+    <section id="tab-profile" style="display: none;">
+      <div class="header">
+        <h1>Candidate Profile & CVs</h1>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;">
+        <div class="metric-card" style="padding: 1.5rem;">
+          <h3 style="margin-bottom: 1rem;">Master Profile Details</h3>
+          <div id="candidate-details-container">
+            Loading profile...
+          </div>
+        </div>
+
+        <div class="metric-card" style="padding: 1.5rem;">
+          <h3 style="margin-bottom: 1rem;">Upload CV (PDF or DOCX)</h3>
+          <form id="cv-upload-form" onsubmit="handleCvUpload(event)" style="display: flex; flex-direction: column; gap: 1rem;">
+            <input type="file" id="cv-file-input" class="form-control" accept=".pdf,.docx,.doc" required>
+            <input type="text" id="cv-version-name" class="form-control" placeholder="Version Name (e.g. Senior Python CV)" required>
+            <button type="submit" class="btn btn-primary">📤 Upload & Extract</button>
+          </form>
+          <div id="cv-upload-status" style="margin-top: 1rem; font-size: 0.85rem;"></div>
+
+          <h3 style="margin-top: 2rem; margin-bottom: 0.8rem;">CV Versions</h3>
+          <ul id="cv-versions-list" style="list-style: none; display: flex; flex-direction: column; gap: 0.5rem;">
+            <li style="color: var(--text-muted);">No CVs uploaded yet</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SYSTEM & BACKUPS TAB -->
+    <section id="tab-status" style="display: none;">
+      <div class="header">
+        <h1>System Status & Backups</h1>
+        <button class="btn btn-primary" onclick="loadSystemStatus()">🔄 Check Status</button>
+      </div>
+
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <span class="metric-title">Database Integrity</span>
+          <span class="metric-value" id="status-db-integrity" style="color: var(--success); font-size: 1.4rem;">OK</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">AI Provider</span>
+          <span class="metric-value" id="status-ai-health" style="font-size: 1.4rem;">Checking...</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-title">Active Backups</span>
+          <span class="metric-value" id="status-backups-count">0</span>
+        </div>
+      </div>
+
+      <div style="display: flex; gap: 1rem; margin-bottom: 2rem;">
+        <button class="btn btn-success" onclick="triggerManualBackup()">💾 Create Manual Backup</button>
+      </div>
+
+      <div class="header">
+        <h2>System Audit & Recovery Log</h2>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Severity</th>
+              <th>Event Type</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody id="system-events-body">
+            <tr><td colspan="4" style="text-align: center;">Loading events...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Job Modal -->
+  <div class="modal-overlay" id="job-modal">
+    <div class="modal-content">
+      <h2 id="modal-job-title" style="margin-bottom: 0.5rem;"></h2>
+      <h4 id="modal-job-company" style="color: var(--text-muted); margin-bottom: 1.5rem;"></h4>
+      <div id="modal-job-score-box" style="margin-bottom: 1.5rem; padding: 1rem; background: var(--bg-secondary); border-radius: 6px;"></div>
+      <div id="modal-job-desc" style="white-space: pre-wrap; font-size: 0.85rem; line-height: 1.5; color: #cbd5e1; max-height: 300px; overflow-y: auto; margin-bottom: 1.5rem;"></div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" onclick="closeModal('job-modal')">Close</button>
+        <button class="btn btn-primary" id="btn-modal-prepare">Prepare Application</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Application Review Modal -->
+  <div class="modal-overlay" id="app-modal">
+    <div class="modal-content">
+      <h2 id="modal-app-title">Review Application</h2>
+      <div id="modal-app-details" style="margin: 1.5rem 0;"></div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" onclick="closeModal('app-modal')">Close</button>
+        <button class="btn btn-danger" id="btn-modal-reject" onclick="rejectCurrentApp()">Reject</button>
+        <button class="btn btn-success" id="btn-modal-approve" onclick="approveCurrentApp()">Approve</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
