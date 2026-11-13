@@ -22,11 +22,14 @@ if (Test-Path "$ProjectDir\.env") {
 
 Write-Host "=== Starting Job Application Manager on http://127.0.0.1:$Port ===" -ForegroundColor Cyan
 
-# Start Uvicorn process
+# Start Uvicorn process detached
 $Process = Start-Process -FilePath $VenvPython `
-    -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port $Port --log-level info" `
+    -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port $Port" `
     -WorkingDirectory $ProjectDir `
+    -WindowStyle Hidden `
     -PassThru
+
+Start-Sleep -Seconds 2
 
 Set-Content -Path "$ProjectDir\data\server.pid" -Value $Process.Id
 Write-Host "[+] Job Application Manager running with PID $($Process.Id)" -ForegroundColor Green
