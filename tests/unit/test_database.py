@@ -35,11 +35,18 @@ def test_candidate_creation_and_uniqueness(db):
         "location": "Dubai, UAE",
         "work_preference": "hybrid"
     }
-    cand = CandidateRepository.create_or_update(db, cand_data)
-    assert cand.id is not None
-    assert cand.email == "jane.doe.test@example.com"
+    try:
+        cand = CandidateRepository.create_or_update(db, cand_data)
+        assert cand.id is not None
+        assert cand.email == "jane.doe.test@example.com"
 
-    # Retrieve
-    retrieved = CandidateRepository.get_by_email(db, "jane.doe.test@example.com")
-    assert retrieved is not None
-    assert retrieved.name == "Jane Doe"
+        # Retrieve
+        retrieved = CandidateRepository.get_by_email(db, "jane.doe.test@example.com")
+        assert retrieved is not None
+        assert retrieved.name == "Jane Doe"
+    finally:
+        # Clean up test candidate to prevent database residue
+        test_c = db.query(Candidate).filter(Candidate.email == "jane.doe.test@example.com").first()
+        if test_c:
+            db.delete(test_c)
+            db.commit()

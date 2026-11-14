@@ -23,8 +23,13 @@ class CandidateRepository:
 
     @staticmethod
     def get_primary_candidate(db: Session) -> Optional[Candidate]:
-        # Return candidate who has active resumes, ordered by most recent resume upload
-        cand = db.query(Candidate).join(Resume).order_by(desc(Resume.created_at)).first()
+        # Prioritize real candidate with active resumes (excluding synthetic test accounts)
+        cand = db.query(Candidate).join(Resume)\
+            .filter(~Candidate.email.like("%@example.com"), ~Candidate.email.like("%@acceptance-test.org"))\
+            .order_by(desc(Resume.created_at)).first()
+        if not cand:
+            # Fallback to any candidate with active resumes
+            cand = db.query(Candidate).join(Resume).order_by(desc(Resume.created_at)).first()
         if not cand:
             cand = db.query(Candidate).order_by(desc(Candidate.updated_at), desc(Candidate.id)).first()
         return cand

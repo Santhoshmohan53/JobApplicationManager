@@ -224,4 +224,14 @@ async def test_full_12_step_end_to_end_demonstration(tmp_path):
         assert len(reloaded_app.events) >= 3
 
     finally:
+        # Clean up synthetic test records
+        try:
+            cand_test = db.query(Candidate).filter(Candidate.email == "marcus.vance@acceptance-test.org").first()
+            if cand_test:
+                db.query(Application).filter(Application.candidate_id == cand_test.id).delete(synchronize_session=False)
+                db.query(Resume).filter(Resume.candidate_id == cand_test.id).delete(synchronize_session=False)
+                db.delete(cand_test)
+                db.commit()
+        except Exception:
+            pass
         db.close()
