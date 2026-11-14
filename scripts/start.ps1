@@ -9,8 +9,8 @@ if (-not (Test-Path $VenvPython)) {
     Write-Error "Virtual environment not found. Please run .\scripts\setup.ps1 first."
 }
 
-# Read Port from .env or default to 8089
-$Port = 8089
+# Read Port from .env or default to 8088
+$Port = 8088
 if (Test-Path "$ProjectDir\.env") {
     $EnvContent = Get-Content "$ProjectDir\.env"
     foreach ($line in $EnvContent) {

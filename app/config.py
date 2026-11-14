@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     APP_NAME: str = "JobApplicationManager"
     APP_ENV: str = "development"
     APP_HOST: str = "127.0.0.1"
-    APP_PORT: int = 8089
+    APP_PORT: int = 8088
 
     # Database
     DATABASE_URL: str = f"sqlite:///{BASE_DIR / 'data' / 'database' / 'job_manager.db'}"

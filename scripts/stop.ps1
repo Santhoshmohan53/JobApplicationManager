@@ -17,7 +17,7 @@ if (Test-Path $PidFile) {
 }
 
 # Also verify port cleanup
-$Port = 8089
+$Port = 8088
 if (Test-Path "$ProjectDir\.env") {
     $EnvContent = Get-Content "$ProjectDir\.env"
     foreach ($line in $EnvContent) {
