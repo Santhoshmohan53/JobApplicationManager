@@ -30,9 +30,13 @@ class Settings(BaseSettings):
     LOG_MAX_BYTES: int = 10 * 1024 * 1024  # 10MB
     LOG_BACKUP_COUNT: int = 5
 
-    # AI / Ollama Provider
+    # AI Provider Settings (Dual-Tier Architecture)
+    AI_PROVIDER: str = "ollama"
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
-    OLLAMA_MODEL: str = "placeholder-benchmark-pending"
+    OLLAMA_MODEL: str = "qwen3.5:4b"
+    OLLAMA_FAST_MODEL: str = "openbmb/minicpm-v4.6:latest"
+    LLAMACPP_BASE_URL: str = "http://127.0.0.1:8089/v1"
+    LLAMACPP_MODEL: str = "minicpm-v4.6"
     AI_TIMEOUT_SECONDS: float = 60.0
     AI_MAX_RETRIES: int = 3
 

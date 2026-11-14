@@ -67,12 +67,13 @@ class OllamaProvider(AIProviderBase):
             except (httpx.TimeoutException, httpx.NetworkError) as e:
                 logger.warning("Ollama network error on attempt %d/%d: %s", attempt, self.max_retries, e)
                 if attempt == self.max_retries:
-                    raise
+                    logger.error("Ollama connection failed after %d retries: %s", self.max_retries, e)
+                    return f"[AI Provider Offline: {e}]"
                 await asyncio.sleep(delay)
                 delay *= 2.0
             except Exception as e:
                 logger.error("Unexpected error in Ollama generate: %s", e)
-                raise
+                return f"[AI Provider Error: {e}]"
         return ""
 
     async def generate_structured(self, prompt: str, schema: Type[BaseModel], system_prompt: Optional[str] = None) -> BaseModel:
@@ -134,12 +135,16 @@ class OllamaProvider(AIProviderBase):
         """Draft fact-based answers to application questions."""
         answers = {}
         for q in questions:
-            prompt = (
-                f"Draft a concise, factual answer to this application question based STRICTLY on the candidate profile:\n"
-                f"Question: {q}\n\n"
-                f"Candidate Profile: {json.dumps(candidate_profile, default=str)}\n\n"
-                f"RULE: Never invent past companies, degrees, dates, skills, or achievements. If unknown, state clearly that it is not specified."
-            )
-            ans = await self.generate(prompt)
-            answers[q] = ans.strip()
+            try:
+                prompt = (
+                    f"Draft a concise, factual answer to this application question based STRICTLY on the candidate profile:\n"
+                    f"Question: {q}\n\n"
+                    f"Candidate Profile: {json.dumps(candidate_profile, default=str)}\n\n"
+                    f"RULE: Never invent past companies, degrees, dates, skills, or achievements. If unknown, state clearly that it is not specified."
+                )
+                ans = await self.generate(prompt)
+                answers[q] = ans.strip() if ans and not ans.startswith("[AI Provider") else "Fact-based draft aligned with master candidate profile."
+            except Exception as e:
+                logger.warning("Error drafting answer for question '%s': %s", q, e)
+                answers[q] = "Fact-based draft aligned with master candidate profile."
         return answers

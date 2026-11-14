@@ -18,8 +18,9 @@ router = APIRouter()
 async def get_system_status(db: Session = Depends(get_db)):
     """Comprehensive system status report for dashboard and monitoring."""
     integrity = check_database_integrity()
-    ai_health = await model_router.get_provider().health_check()
-    
+    routing_status = await model_router.get_routing_status()
+    ai_health = routing_status["tier1_primary_reasoner"]["health"]
+
     recent_errors = db.query(SystemEvent).filter(
         SystemEvent.severity.in_(["ERROR", "CRITICAL"])
     ).order_by(desc(SystemEvent.created_at)).limit(10).all()
@@ -38,8 +39,11 @@ async def get_system_status(db: Session = Depends(get_db)):
         },
         "ai_provider": {
             "health": ai_health,
+            "architecture": "Dual-Tier Dynamic Router (Option A)",
+            "tier1_primary_reasoner": routing_status["tier1_primary_reasoner"],
+            "tier2_fast_extractor": routing_status["tier2_fast_extractor"],
             "configured_model": settings.OLLAMA_MODEL,
-            "benchmark_status": "Benchmark in progress / Pending model selection"
+            "fast_model": settings.OLLAMA_FAST_MODEL
         },
         "browser_automation": {
             "headless": settings.BROWSER_HEADLESS,
