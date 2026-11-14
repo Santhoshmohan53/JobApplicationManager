@@ -86,23 +86,38 @@ class CVParser:
         else:
             sections["missing_critical_fields"].append("email")
 
-        # 2. Phone extraction (international and standard formats)
-        phone_match = re.search(r"(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4}", raw_text)
+        # 2. Phone extraction (international, labeled, and space-separated formats)
+        phone_match = re.search(r"Phone:\s*([+\d\s\-\(\)\.]{8,25})", raw_text, re.IGNORECASE)
+        if not phone_match:
+            phone_match = re.search(r"(?:\+?\d{1,3}[\s.-]?)?\(?\d{2,4}\)?[\s.-]?\d{2,4}[\s.-]?\d{2,4}[\s.-]?\d{2,4}", raw_text)
         if phone_match:
-            sections["phone"] = phone_match.group(0).strip()
+            sections["phone"] = phone_match.group(1).strip() if phone_match.lastindex else phone_match.group(0).strip()
         else:
             sections["missing_critical_fields"].append("phone")
 
-        # 3. Candidate name heuristic: First line or prominent non-email title
+        # 3. Location extraction (labeled format or standard city/country)
+        loc_match = re.search(r"(?:Location|Address):\s*([^|\n\r]+)", raw_text, re.IGNORECASE)
+        if loc_match:
+            sections["location"] = loc_match.group(1).strip()
+
+        # 4. Candidate name & title heuristic
         lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
         if lines:
-            # Often first line is candidate name
             first_line = lines[0]
-            if len(first_line) < 60 and not "@" in first_line and not any(c in first_line for c in ["http", "www", "resume", "cv", "curriculum"]):
+            if len(first_line) < 60 and not "@" in first_line and not any(c in first_line.lower() for c in ["http", "www", "resume", "cv", "curriculum"]):
                 sections["name"] = first_line
+            if len(lines) > 1 and len(lines[1]) < 80 and not "@" in lines[1]:
+                sections["title"] = lines[1]
 
-        # 4. Extract common technical and business skills
+        # 5. Extract domain skills (Procurement, Supply Chain, Engineering, Tech, Management)
         known_skills = [
+            # Procurement & Supply Chain
+            "Procurement", "Strategic Sourcing", "Supply Chain", "Contract Management",
+            "Commercial Management", "Supplier Development", "Vendor Management",
+            "Logistics", "Negotiation", "Procurement Analytics", "Cost Reduction",
+            "Category Management", "Inventory Management", "Trade Credit", "SLA Management",
+            "ERP", "SAP", "Oracle", "Risk Management", "Digital Transformation",
+            # Tech & Data
             "Python", "JavaScript", "TypeScript", "SQL", "PostgreSQL", "SQLite", "MongoDB",
             "FastAPI", "Flask", "Django", "React", "Vue", "Node.js", "Docker", "Kubernetes",
             "AWS", "Azure", "GCP", "Linux", "Git", "CI/CD", "REST API", "GraphQL",

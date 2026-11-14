@@ -42,17 +42,33 @@ class ProfileManager:
             # Look up by extracted email or create new
             email = parsed_data.get("email") or "candidate@local.invalid"
             candidate = CandidateRepository.get_by_email(db, email)
+            titles = [parsed_data["title"]] if parsed_data.get("title") else []
+            locations = [parsed_data["location"]] if parsed_data.get("location") else []
             if not candidate:
                 candidate = Candidate(
                     name=parsed_data.get("name") or "Primary Candidate",
                     email=email,
                     phone=parsed_data.get("phone") or "",
-                    preferred_titles=json.dumps([]),
+                    location=parsed_data.get("location"),
+                    preferred_titles=json.dumps(titles),
                     preferred_industries=json.dumps([]),
-                    preferred_locations=json.dumps([]),
+                    preferred_locations=json.dumps(locations),
                     raw_profile_data=json.dumps(parsed_data)
                 )
                 db.add(candidate)
+                db.commit()
+                db.refresh(candidate)
+            else:
+                # Update existing candidate with extracted factual fields
+                if parsed_data.get("name") and candidate.name in ["Primary Candidate", "Jane Doe", ""]:
+                    candidate.name = parsed_data["name"]
+                if parsed_data.get("phone") and not candidate.phone:
+                    candidate.phone = parsed_data["phone"]
+                if parsed_data.get("location") and not candidate.location:
+                    candidate.location = parsed_data["location"]
+                if titles and (not candidate.preferred_titles or candidate.preferred_titles == "[]"):
+                    candidate.preferred_titles = json.dumps(titles)
+                candidate.updated_at = utcnow()
                 db.commit()
                 db.refresh(candidate)
 

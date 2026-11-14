@@ -23,7 +23,15 @@ class CandidateRepository:
 
     @staticmethod
     def get_primary_candidate(db: Session) -> Optional[Candidate]:
-        return db.query(Candidate).order_by(Candidate.id.asc()).first()
+        # Return candidate who has active resumes, ordered by most recent resume upload
+        cand = db.query(Candidate).join(Resume).order_by(desc(Resume.created_at)).first()
+        if not cand:
+            cand = db.query(Candidate).order_by(desc(Candidate.updated_at), desc(Candidate.id)).first()
+        return cand
+
+    @staticmethod
+    def list_all(db: Session) -> List[Candidate]:
+        return db.query(Candidate).order_by(desc(Candidate.updated_at)).all()
 
     @staticmethod
     def create_or_update(db: Session, candidate_data: dict) -> Candidate:

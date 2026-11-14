@@ -300,21 +300,63 @@ async function submitApp(appId) {
   }
 }
 
-async function loadPrimaryCandidate() {
+async function updateCandidateSelector(selectedId) {
   try {
-    const res = await fetch("/api/candidates/primary");
-    const data = await res.json();
-    const container = document.getElementById("candidate-details-container");
-    if (!data || !data.id) {
-      container.innerHTML = `<p style="color: var(--text-muted);">No candidate profile active. Upload a CV to initialize profile automatically.</p>`;
+    const res = await fetch("/api/candidates");
+    const candidates = await res.json();
+    const selector = document.getElementById("candidate-selector");
+    if (!selector) return;
+
+    if (!candidates.length) {
+      selector.innerHTML = '<option value="">No Candidates</option>';
       return;
     }
+
+    selector.innerHTML = candidates.map(c => `
+      <option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>
+        ${escapeHtml(c.name)} (${c.resumes_count} CV${c.resumes_count === 1 ? '' : 's'})
+      </option>
+    `).join("");
+  } catch (err) {
+    console.error("Error updating candidate selector:", err);
+  }
+}
+
+function onCandidateSelectChanged(candidateId) {
+  if (candidateId) {
+    localStorage.setItem("active_candidate_id", candidateId);
+    loadPrimaryCandidate(candidateId);
+  }
+}
+
+async function loadPrimaryCandidate(candidateId = null) {
+  try {
+    if (!candidateId) {
+      candidateId = localStorage.getItem("active_candidate_id");
+    }
+
+    const endpoint = candidateId ? `/api/candidates/${candidateId}` : "/api/candidates/primary";
+    const res = await fetch(endpoint);
+    const data = await res.json();
+    const container = document.getElementById("candidate-details-container");
+    const list = document.getElementById("cv-versions-list");
+
+    if (!data || !data.id) {
+      container.innerHTML = `<p style="color: var(--text-muted);">No candidate profile active. Upload a CV to initialize profile automatically.</p>`;
+      if (list) list.innerHTML = `<li style="color: var(--text-muted);">No CVs uploaded yet</li>`;
+      return;
+    }
+
     currentCandidate = data;
+    localStorage.setItem("active_candidate_id", data.id);
+    await updateCandidateSelector(data.id);
+
     container.innerHTML = `
       <p><strong>Name:</strong> ${escapeHtml(data.name)}</p>
       <p><strong>Email:</strong> ${escapeHtml(data.email)}</p>
       <p><strong>Phone:</strong> ${escapeHtml(data.phone || 'N/A')}</p>
       <p><strong>Location:</strong> ${escapeHtml(data.location || 'N/A')}</p>
+      <p><strong>Preferred Titles:</strong> ${escapeHtml((data.preferred_titles || []).join(", ") || 'N/A')}</p>
       <p><strong>Work Preference:</strong> ${escapeHtml(data.work_preference)}</p>
       <div style="margin-top: 1rem;">
         <strong>Skills (${data.skills.length}):</strong>
@@ -324,13 +366,16 @@ async function loadPrimaryCandidate() {
       </div>
     `;
 
-    const list = document.getElementById("cv-versions-list");
-    if (data.resumes && data.resumes.length) {
-      list.innerHTML = data.resumes.map(r => `
-        <li style="padding: 0.5rem; background: var(--bg-secondary); border-radius: 4px; font-size: 0.85rem;">
-          <strong>${escapeHtml(r.version)}</strong> - ${escapeHtml(r.file_name)} ${r.is_primary ? '<span class="badge badge-success">Primary</span>' : ''}
-        </li>
-      `).join("");
+    if (list) {
+      if (data.resumes && data.resumes.length) {
+        list.innerHTML = data.resumes.map(r => `
+          <li style="padding: 0.5rem; background: var(--bg-secondary); border-radius: 4px; font-size: 0.85rem;">
+            <strong>${escapeHtml(r.version)}</strong> - ${escapeHtml(r.file_name)} ${r.is_primary ? '<span class="badge badge-success">Primary</span>' : ''}
+          </li>
+        `).join("");
+      } else {
+        list.innerHTML = `<li style="color: var(--text-muted);">No CVs uploaded yet</li>`;
+      }
     }
   } catch (err) {
     console.error("Error loading candidate profile:", err);
@@ -347,6 +392,9 @@ async function handleCvUpload(event) {
   const formData = new FormData();
   formData.append("file", fileInput.files[0]);
   formData.append("version_name", versionName);
+  if (currentCandidate && currentCandidate.id) {
+    formData.append("candidate_id", currentCandidate.id);
+  }
 
   statusDiv.innerHTML = '<span style="color: var(--accent);">Uploading and extracting CV...</span>';
 
@@ -358,7 +406,8 @@ async function handleCvUpload(event) {
     const result = await res.json();
     if (res.ok) {
       statusDiv.innerHTML = `<span style="color: var(--success);">CV parsed successfully! Resume ID: ${result.resume_id}</span>`;
-      loadPrimaryCandidate();
+      localStorage.setItem("active_candidate_id", result.candidate_id);
+      loadPrimaryCandidate(result.candidate_id);
     } else {
       statusDiv.innerHTML = `<span style="color: var(--danger);">Upload error: ${result.detail}</span>`;
     }

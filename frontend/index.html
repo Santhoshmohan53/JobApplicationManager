@@ -164,6 +164,11 @@
     <section id="tab-profile" style="display: none;">
       <div class="header">
         <h1>Candidate Profile & CVs</h1>
+        <div style="display: flex; align-items: center; gap: 0.8rem;">
+          <label for="candidate-selector" style="font-size: 0.9rem; color: var(--text-muted);">Candidate:</label>
+          <select id="candidate-selector" class="form-control" style="width: auto; min-width: 220px;" onchange="onCandidateSelectChanged(this.value)">
+          </select>
+        </div>
       </div>
 
       <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;">

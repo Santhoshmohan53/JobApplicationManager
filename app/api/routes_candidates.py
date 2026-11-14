@@ -15,6 +15,15 @@ from app.config import settings
 
 router = APIRouter()
 
+@router.get("")
+def list_candidates(db: Session = Depends(get_db)):
+    """List all candidate profiles."""
+    candidates = CandidateRepository.list_all(db)
+    return [
+        {"id": c.id, "name": c.name, "email": c.email, "resumes_count": len(c.resumes)}
+        for c in candidates
+    ]
+
 @router.get("/primary")
 def get_primary_candidate(db: Session = Depends(get_db)):
     """Retrieve primary candidate profile."""
