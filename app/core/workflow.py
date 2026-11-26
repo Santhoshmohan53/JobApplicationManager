@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.database.models import Job, JobRequirement, JobScore, Application, JobSource, utcnow
 from app.matching.duplicate_detector import DuplicateDetector
 from app.matching.job_matcher import JobMatcher
+from app.matching.posting_guard import analyze_posting
 from app.applications.application_manager import ApplicationManager
 from app.database.repositories import JobRepository, CandidateRepository
 from app.core.logging_config import logger
@@ -25,9 +26,14 @@ class ApplicationWorkflow:
         3. Match scoring if candidate provided and not duplicate
         """
         is_dup, master_id, confidence, reason = DuplicateDetector.check_duplicate(db, job_data)
-        
+
         canonical_url = DuplicateDetector.canonicalize_url(job_data.get("job_url", ""))
-        
+        guard_result = analyze_posting(
+            job_data.get("description_raw", ""),
+            job_url=job_data.get("job_url"),
+        )
+        sanitized_text = guard_result["cleaned_text"] or job_data.get("description_raw", "")
+
         job_record_data = {
             "source_id": job_data["source_id"],
             "external_job_id": job_data.get("external_job_id"),
@@ -40,8 +46,8 @@ class ApplicationWorkflow:
             "salary_max": job_data.get("salary_max"),
             "job_url": job_data["job_url"],
             "canonical_url": canonical_url,
-            "description_raw": job_data["description_raw"],
-            "description_normalized": DuplicateDetector.normalize_text(job_data["description_raw"]),
+            "description_raw": sanitized_text,
+            "description_normalized": DuplicateDetector.normalize_text(sanitized_text),
             "duplicate_of_id": master_id if is_dup else None
         }
 
@@ -49,16 +55,23 @@ class ApplicationWorkflow:
         reqs_data = None
         if "requirements" in job_data:
             reqs = job_data["requirements"]
+            elig_flags = dict(reqs.get("eligibility", {}))
+            elig_flags["_security_verdict"] = guard_result["verdict"]
+            elig_flags["_host_classification"] = guard_result["host_check"]["classification"]
             reqs_data = {
                 "extracted_skills": json.dumps(reqs.get("skills", [])),
                 "required_experience_years": reqs.get("experience_years", 0.0),
                 "required_education": reqs.get("education"),
                 "industry": reqs.get("industry"),
-                "eligibility_flags": json.dumps(reqs.get("eligibility", {}))
+                "eligibility_flags": json.dumps(elig_flags)
             }
 
         job = JobRepository.create_job(db, job_record_data, reqs_data)
-        logger.info("Ingested Job #%d ('%s' at '%s') - Duplicate=%s", job.id, job.title, job.company, is_dup)
+        logger.info(
+            "Ingested Job #%d ('%s' at '%s') - Duplicate=%s Guard=%s Host=%s",
+            job.id, job.title, job.company, is_dup,
+            guard_result["verdict"], guard_result["host_check"]["classification"],
+        )
 
         score_rec = None
         if auto_score_candidate_id and not is_dup:
@@ -69,7 +82,15 @@ class ApplicationWorkflow:
             "is_duplicate": is_dup,
             "master_job_id": master_id,
             "duplicate_reason": reason,
-            "score": score_rec.overall_score if score_rec else None
+            "score": score_rec.overall_score if score_rec else None,
+            "security_verdict": guard_result["verdict"],
+            "host_classification": guard_result["host_check"]["classification"],
+            "security_findings": {
+                "instruction_lines": guard_result["instruction_lines"],
+                "tampering_flags": guard_result["tampering_flags"],
+                "mixed_script_words": guard_result["mixed_script_words"],
+                "hidden_blocks_count": len(guard_result["hidden_blocks"]),
+            },
         }
 
     async def prepare_application_for_job(self, db: Session, job_id: int, candidate_id: int) -> Application:
