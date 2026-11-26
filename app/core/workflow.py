@@ -10,6 +10,7 @@ from app.database.models import Job, JobRequirement, JobScore, Application, JobS
 from app.matching.duplicate_detector import DuplicateDetector
 from app.matching.job_matcher import JobMatcher
 from app.matching.posting_guard import analyze_posting
+from app.matching.liveness import detect_repost_and_changes
 from app.applications.application_manager import ApplicationManager
 from app.database.repositories import JobRepository, CandidateRepository
 from app.core.logging_config import logger
@@ -33,6 +34,13 @@ class ApplicationWorkflow:
             job_url=job_data.get("job_url"),
         )
         sanitized_text = guard_result["cleaned_text"] or job_data.get("description_raw", "")
+        repost_info = detect_repost_and_changes(
+            db,
+            company=job_data["company"],
+            title=job_data["title"],
+            canonical_url=canonical_url,
+            description_text=sanitized_text,
+        )
 
         job_record_data = {
             "source_id": job_data["source_id"],
@@ -91,6 +99,7 @@ class ApplicationWorkflow:
                 "mixed_script_words": guard_result["mixed_script_words"],
                 "hidden_blocks_count": len(guard_result["hidden_blocks"]),
             },
+            "repost_info": repost_info,
         }
 
     async def prepare_application_for_job(self, db: Session, job_id: int, candidate_id: int) -> Application:

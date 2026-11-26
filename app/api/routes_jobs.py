@@ -9,6 +9,8 @@ from sqlalchemy import desc
 from app.database.database import get_db
 from app.database.models import Job, JobSource, JobScore, Candidate
 from app.matching.job_matcher import JobMatcher
+from app.matching.liveness import probe_url_liveness, detect_repost_and_changes
+from app.matching.posting_guard import verify_source_host
 from app.core.workflow import ApplicationWorkflow
 from app.browser.connectors.linkedin import LinkedInConnector
 from app.browser.connectors.indeed import IndeedConnector
@@ -69,6 +71,15 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Job not found")
 
     score_rec = db.query(JobScore).filter(JobScore.job_id == job.id).first()
+    repost_info = detect_repost_and_changes(
+        db,
+        company=job.company,
+        title=job.title,
+        canonical_url=job.canonical_url,
+        description_text=job.description_raw,
+        exclude_job_id=job.id,
+    )
+    host_check = verify_source_host(job.job_url)
     return {
         "id": job.id,
         "title": job.title,
@@ -82,6 +93,8 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
         "source": job.source.name if job.source else "Unknown",
         "is_duplicate": job.duplicate_of_id is not None,
         "duplicate_of_id": job.duplicate_of_id,
+        "host_classification": host_check["classification"],
+        "repost_info": repost_info,
         "discovered_at": job.discovered_at,
         "score": {
             "overall_score": score_rec.overall_score,
@@ -122,3 +135,21 @@ def recalculate_score(job_id: int, candidate_id: int, db: Session = Depends(get_
         "is_eligible": score_rec.is_eligible,
         "explanation": score_rec.score_explanation
     }
+
+
+@router.get("/{job_id}/liveness")
+async def check_job_liveness(job_id: int, db: Session = Depends(get_db)):
+    """Probe the posting URL to check whether the listing is live, closed, or uncertain."""
+    job = db.query(Job).filter(Job.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    liveness = await probe_url_liveness(job.job_url)
+    repost_info = detect_repost_and_changes(
+        db,
+        company=job.company,
+        title=job.title,
+        canonical_url=job.canonical_url,
+        description_text=job.description_raw,
+        exclude_job_id=job.id,
+    )
+    return {"job_id": job_id, "liveness": liveness, "repost_info": repost_info}
