@@ -60,6 +60,15 @@
           <span class="metric-title">Interviews / Offers</span>
           <span class="metric-value" id="metric-apps-interviews">0</span>
         </div>
+        <div class="metric-card" style="border-left: 4px solid var(--accent);">
+          <span class="metric-title">Due Follow-Ups</span>
+          <span class="metric-value" id="metric-followups-due">0</span>
+        </div>
+      </div>
+
+      <div class="metric-card" style="padding: 1rem; margin-bottom: 1.5rem;">
+        <h3 style="margin-bottom: 0.5rem;">Skill Gaps &amp; Score Calibration</h3>
+        <div id="overview-analytics-summary" style="font-size: 0.85rem; color: var(--text-muted);">Loading analytics...</div>
       </div>
 
       <div class="header">
@@ -97,6 +106,8 @@
           <option value="indeed">Indeed</option>
           <option value="naukri_gulf">Naukri Gulf</option>
           <option value="foundit">Foundit</option>
+          <option value="bayt">Bayt</option>
+          <option value="gulftalent">GulfTalent</option>
         </select>
         <input type="text" id="filter-location" class="form-control" placeholder="Filter by Location...">
         <input type="number" id="filter-min-score" class="form-control" placeholder="Min Score (0-100)" min="0" max="100">
@@ -251,6 +262,7 @@
       <div id="modal-job-score-box" style="margin-bottom: 1.5rem; padding: 1rem; background: var(--bg-secondary); border-radius: 6px;"></div>
       <div id="modal-job-desc" style="white-space: pre-wrap; font-size: 0.85rem; line-height: 1.5; color: #cbd5e1; max-height: 300px; overflow-y: auto; margin-bottom: 1.5rem;"></div>
       <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" id="btn-modal-liveness">Check Live Status</button>
         <button class="btn btn-secondary" onclick="closeModal('job-modal')">Close</button>
         <button class="btn btn-primary" id="btn-modal-prepare">Prepare Application</button>
       </div>
@@ -263,6 +275,8 @@
       <h2 id="modal-app-title">Review Application</h2>
       <div id="modal-app-details" style="margin: 1.5rem 0;"></div>
       <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button class="btn btn-secondary" onclick="scheduleCurrentAppCadence()">Schedule Follow-Ups</button>
+        <button class="btn btn-secondary" onclick="loadCurrentAppInterviewPrep()">Interview Prep</button>
         <button class="btn btn-secondary" onclick="closeModal('app-modal')">Close</button>
         <button class="btn btn-danger" id="btn-modal-reject" onclick="rejectCurrentApp()">Reject</button>
         <button class="btn btn-success" id="btn-modal-approve" onclick="approveCurrentApp()">Approve</button>
