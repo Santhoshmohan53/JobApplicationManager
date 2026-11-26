@@ -13,6 +13,9 @@ from app.applications.application_manager import ApplicationManager
 from app.applications.approval_manager import ApprovalManager
 from app.applications.submission_manager import SubmissionManager
 from app.applications.status_tracker import StatusTracker
+from app.applications.interview_prep import generate_interview_prep
+from app.ai.model_router import model_router
+from app.core.scheduler import schedule_followup_cadence, get_due_followups
 from app.services.export_service import ExportService
 
 router = APIRouter()
@@ -66,6 +69,23 @@ def get_application_counts(db: Session = Depends(get_db)):
         if a.status in counts:
             counts[a.status] += 1
     return counts
+
+@router.get("/followups/due")
+def list_due_followups(db: Session = Depends(get_db)):
+    """List incomplete follow-ups currently due across active applications."""
+    due = get_due_followups(db)
+    return [
+        {
+            "id": fu.id,
+            "application_id": fu.application_id,
+            "job_title": fu.application.job.title if (fu.application and fu.application.job) else "Unknown",
+            "company": fu.application.job.company if (fu.application and fu.application.job) else "Unknown",
+            "due_date": fu.due_date,
+            "action_required": fu.action_required,
+        }
+        for fu in due
+    ]
+
 
 @router.get("/{application_id}")
 def get_application_details(application_id: str, db: Session = Depends(get_db)):
@@ -167,3 +187,32 @@ def export_excel(db: Session = Depends(get_db)):
         return FileResponse(path=str(file_path), filename=file_path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{application_id}/interview-prep")
+async def create_interview_prep(application_id: str, db: Session = Depends(get_db)):
+    """Generate a grounded interview preparation pack for an application."""
+    try:
+        ai_provider = await model_router.resolve_active_provider("reasoning")
+        return await generate_interview_prep(db, application_id, ai_provider=ai_provider)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/{application_id}/followups/cadence")
+def create_followup_cadence(application_id: str, db: Session = Depends(get_db)):
+    """Schedule Day 3 / Day 7 / Day 14 follow-up tasks for an active application."""
+    try:
+        items = schedule_followup_cadence(db, application_id)
+        return {
+            "application_id": application_id,
+            "scheduled_count": len(items),
+            "followups": [
+                {"id": fu.id, "due_date": fu.due_date, "action_required": fu.action_required}
+                for fu in items
+            ],
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))

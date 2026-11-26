@@ -11,6 +11,7 @@ from app.database.models import Job, JobSource, JobScore, Candidate
 from app.matching.job_matcher import JobMatcher
 from app.matching.liveness import probe_url_liveness, detect_repost_and_changes
 from app.matching.posting_guard import verify_source_host
+from app.matching.analytics import compute_skill_gaps, calibrate_scores
 from app.core.workflow import ApplicationWorkflow
 from app.browser.connectors.linkedin import LinkedInConnector
 from app.browser.connectors.indeed import IndeedConnector
@@ -62,6 +63,19 @@ def list_jobs(
             "discovered_at": j.discovered_at
         })
     return results
+
+
+@router.get("/analytics/skill-gaps")
+def get_skill_gaps(candidate_id: Optional[int] = None, top_n: int = 15, db: Session = Depends(get_db)):
+    """Aggregate missing skills across scored jobs to guide upskilling."""
+    return compute_skill_gaps(db, candidate_id=candidate_id, top_n=top_n)
+
+
+@router.get("/analytics/calibration")
+def get_score_calibration(candidate_id: Optional[int] = None, db: Session = Depends(get_db)):
+    """Advisory calibration of match score bands and portals against interview/offer outcomes."""
+    return calibrate_scores(db, candidate_id=candidate_id)
+
 
 @router.get("/{job_id}")
 def get_job_detail(job_id: int, db: Session = Depends(get_db)):
