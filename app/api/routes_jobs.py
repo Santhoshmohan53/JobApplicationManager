@@ -92,8 +92,22 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
         canonical_url=job.canonical_url,
         description_text=job.description_raw,
         exclude_job_id=job.id,
+        reference_discovered_at=job.discovered_at,
     )
     host_check = verify_source_host(job.job_url)
+
+    security_verdict = "clean"
+    security_findings = {}
+    if job.requirements and job.requirements.eligibility_flags:
+        import json as _json
+        try:
+            eflags = _json.loads(job.requirements.eligibility_flags)
+            if isinstance(eflags, dict):
+                security_verdict = eflags.get("_security_verdict", "clean")
+                security_findings = eflags.get("_security_findings", {})
+        except Exception:
+            pass
+
     return {
         "id": job.id,
         "title": job.title,
@@ -108,6 +122,8 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
         "is_duplicate": job.duplicate_of_id is not None,
         "duplicate_of_id": job.duplicate_of_id,
         "host_classification": host_check["classification"],
+        "security_verdict": security_verdict,
+        "security_findings": security_findings,
         "repost_info": repost_info,
         "discovered_at": job.discovered_at,
         "score": {
@@ -165,5 +181,6 @@ async def check_job_liveness(job_id: int, db: Session = Depends(get_db)):
         canonical_url=job.canonical_url,
         description_text=job.description_raw,
         exclude_job_id=job.id,
+        reference_discovered_at=job.discovered_at,
     )
     return {"job_id": job_id, "liveness": liveness, "repost_info": repost_info}

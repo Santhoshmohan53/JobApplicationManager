@@ -7,7 +7,24 @@ import json
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
-from app.database.models import Application, Job, JobScore
+from app.database.models import Application, JobScore
+
+POST_SUBMISSION_STATUSES = frozenset({
+    "SUBMITTED", "REQUIRES_VERIFICATION", "INTERVIEW", "OFFER", "REJECTED", "WITHDRAWN"
+})
+
+
+def safe_json_str_list(raw_val: Optional[str]) -> List[str]:
+    """Parse a JSON list of strings safely, returning [] on malformed JSON or wrong types."""
+    if not raw_val:
+        return []
+    try:
+        parsed = json.loads(raw_val)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item.strip() for item in parsed if isinstance(item, str) and item.strip()]
 
 
 def compute_skill_gaps(db: Session, candidate_id: Optional[int] = None, top_n: int = 15) -> Dict[str, Any]:
@@ -23,12 +40,10 @@ def compute_skill_gaps(db: Session, candidate_id: Optional[int] = None, top_n: i
     matched_counter: Counter[str] = Counter()
 
     for sc in scores:
-        for sk in json.loads(sc.missing_skills or "[]"):
-            if sk:
-                missing_counter[sk.strip()] += 1
-        for sk in json.loads(sc.matching_skills or "[]"):
-            if sk:
-                matched_counter[sk.strip()] += 1
+        for sk in safe_json_str_list(sc.missing_skills):
+            missing_counter[sk] += 1
+        for sk in safe_json_str_list(sc.matching_skills):
+            matched_counter[sk] += 1
 
     top_missing = [
         {"skill": skill, "count": count, "coverage_gap_pct": round((count / len(scores)) * 100, 1)}
@@ -54,13 +69,13 @@ def _score_band(score: Optional[float]) -> str:
 
 def calibrate_scores(db: Session, candidate_id: Optional[int] = None) -> Dict[str, Any]:
     """
-    Advisory calibration comparing JobScore bands and job sources against actual Application outcomes.
+    Advisory calibration comparing JobScore bands and job sources against post-submission outcomes.
     """
     query = db.query(Application)
     if candidate_id is not None:
         query = query.filter(Application.candidate_id == candidate_id)
 
-    apps = query.all()
+    apps = [a for a in query.all() if a.status in POST_SUBMISSION_STATUSES]
     bands: Dict[str, Dict[str, Any]] = {
         "70_to_100": {"total": 0, "interviews_or_offers": 0, "rejected": 0, "advance_rate": 0.0},
         "50_to_69": {"total": 0, "interviews_or_offers": 0, "rejected": 0, "advance_rate": 0.0},

@@ -10,6 +10,7 @@ from app.database.models import Application, Job, Candidate, Resume, Application
 from app.database.repositories import ApplicationRepository
 from app.documents.profile_manager import ProfileManager
 from app.documents.document_generator import DocumentGenerator
+from app.documents.fact_verifier import verify_generated_claims
 from app.ai.model_router import model_router
 from app.core.logging_config import logger
 
@@ -64,9 +65,11 @@ class ApplicationManager:
 
         # Generate tailored cover letter + ATS CV PDF with fact & ATS verification
         cover_letter_path = None
+        cv_pdf_path = None
+        cv_html_path = None
         doc_bundle_summary = "None"
+        source_cv_text = primary_resume.raw_text if primary_resume else ""
         try:
-            source_cv_text = primary_resume.raw_text if primary_resume else ""
             if generate_cover_letter:
                 bundle = await DocumentGenerator.generate_tailored_application_docs(
                     candidate_profile=cand_profile,
@@ -77,11 +80,13 @@ class ApplicationManager:
                 )
                 cover_letter_path = bundle["cover_letter_docx"]
                 cv_pdf_path = bundle.get("cv_pdf")
+                cv_html_path = bundle.get("cv_html")
                 fact_ok = bundle["fact_verification"]["passed"]
                 ats_ok = bundle["ats_verification"].get("passed", False)
                 doc_bundle_summary = (
                     f"Cover letter: {cover_letter_path.name} | "
                     f"ATS CV PDF: {cv_pdf_path.name if cv_pdf_path else 'None'} | "
+                    f"ATS CV HTML: {cv_html_path.name if cv_html_path else 'None'} | "
                     f"FactCheck={'PASS' if fact_ok else 'WARN'} | ATS={'PASS' if ats_ok else 'WARN'}"
                 )
         except Exception as e:
@@ -99,7 +104,7 @@ class ApplicationManager:
         db.add(app)
         db.flush()
 
-        # Handle questionnaire answers
+        # Handle questionnaire answers with deterministic fact verification
         questions = custom_questions or [
             "Why are you interested in this role?",
             "What is your relevant experience with the required tech stack?"
@@ -109,6 +114,8 @@ class ApplicationManager:
 
         for q_text in questions:
             ans_text = drafted_answers.get(q_text, "Fact-based draft aligned with master profile.")
+            if not verify_generated_claims(ans_text, cand_profile, source_cv_text)["passed"]:
+                ans_text = "Fact-based draft aligned with master candidate profile."
             db.add(ApplicationAnswer(
                 application_id=app.id,
                 question_text=q_text,

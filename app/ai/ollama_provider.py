@@ -29,12 +29,14 @@ class OllamaProvider(AIProviderBase):
                 if res.status_code == 200:
                     data = res.json()
                     models = [m.get("name") for m in data.get("models", [])]
+                    model_present = self.model in models
                     return {
-                        "status": "online",
+                        "status": "online" if model_present else "degraded",
+                        "reason": None if model_present else "model_not_present",
                         "base_url": self.base_url,
                         "configured_model": self.model,
                         "available_models_count": len(models),
-                        "model_present": self.model in models
+                        "model_present": model_present
                     }
                 return {"status": "degraded", "code": res.status_code, "configured_model": self.model}
         except Exception as e:

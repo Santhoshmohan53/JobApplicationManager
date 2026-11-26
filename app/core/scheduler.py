@@ -15,6 +15,7 @@ from app.database.models import Application, FollowUp, SystemEvent
 
 scheduler = AsyncIOScheduler()
 
+PRE_SUBMISSION_STATUSES = frozenset({"DRAFT", "QUEUED_FOR_APPROVAL"})
 TERMINAL_APPLICATION_STATUSES = frozenset({"OFFER", "REJECTED", "WITHDRAWN"})
 FOLLOWUP_CADENCE_DAYS = (
     (3, "Day-3 initial follow-up check-in"),
@@ -29,12 +30,15 @@ def schedule_followup_cadence(
     base_date: Optional[datetime] = None,
 ) -> List[FollowUp]:
     """
-    Create Day-3 / Day-7 / Day-14 follow-up tasks for an active application.
-    Suppresses terminal statuses (OFFER, REJECTED, WITHDRAWN) and avoids duplicate tasks.
+    Create Day-3 / Day-7 / Day-14 follow-up tasks for a submitted/approved application.
+    Rejects pre-submission applications and suppresses terminal statuses (OFFER, REJECTED, WITHDRAWN).
     """
     app = db.query(Application).filter(Application.id == application_id).first()
     if not app:
         raise ValueError(f"Application '{application_id}' not found")
+
+    if app.status in PRE_SUBMISSION_STATUSES:
+        raise ValueError(f"Cannot schedule follow-ups while application is in '{app.status}' state")
 
     if app.status in TERMINAL_APPLICATION_STATUSES:
         return []

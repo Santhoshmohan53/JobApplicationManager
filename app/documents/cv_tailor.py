@@ -46,8 +46,7 @@ def render_ats_cv_html(
         for ln in (source_cv_text or candidate_profile.get("raw_text") or "").splitlines()
         if ln.strip()
     ]
-    # Keep concise grounded lines for single/two-page ATS layout
-    highlights_html = "".join(f"<li>{html_lib.escape(ln)}</li>" for ln in raw_lines[:24])
+    highlights_html = "".join(f"<li>{html_lib.escape(ln)}</li>" for ln in raw_lines[:200])
 
     return f"""<!DOCTYPE html>
 <html lang="en">

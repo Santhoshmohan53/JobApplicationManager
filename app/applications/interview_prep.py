@@ -11,6 +11,7 @@ from app.ai.provider_base import AIProviderBase
 from app.core.logging_config import logger
 from app.database.models import Application, JobScore
 from app.documents.profile_manager import ProfileManager
+from app.matching.analytics import safe_json_str_list
 
 
 def _build_deterministic_questions(job_title: str, company: str, matching: List[str], missing: List[str]) -> List[Dict[str, str]]:
@@ -55,8 +56,8 @@ async def generate_interview_prep(
         JobScore.candidate_id == app.candidate_id,
     ).first()
 
-    matching = json.loads(score_rec.matching_skills or "[]") if score_rec else cand_profile.get("skills", [])[:5]
-    missing = json.loads(score_rec.missing_skills or "[]") if score_rec else []
+    matching = safe_json_str_list(score_rec.matching_skills) if score_rec else cand_profile.get("skills", [])[:5]
+    missing = safe_json_str_list(score_rec.missing_skills) if score_rec else []
 
     gap_bridges = [
         {

@@ -10,6 +10,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.database.models import Job
+from app.matching.posting_guard import analyze_posting
 
 CLOSED_PATTERNS = [
     re.compile(r"\bno\s+longer\s+accepting\s+applications\b", re.IGNORECASE),
@@ -19,20 +20,36 @@ CLOSED_PATTERNS = [
     re.compile(r"\bsorry,\s+this\s+job\s+is\s+no\s+longer\s+available\b", re.IGNORECASE),
 ]
 
+SOFT_404_OR_AUTHWALL_PATTERNS = [
+    re.compile(r"\b(?:page|job)\s+not\s+found\b", re.IGNORECASE),
+    re.compile(r"\b404\b", re.IGNORECASE),
+    re.compile(r"\bsign\s+in\s+to\b", re.IGNORECASE),
+    re.compile(r"\blog\s+in\s+to\s+continue\b", re.IGNORECASE),
+]
+
 LIVE_CUES = [
     re.compile(r"\bapply\s+now\b", re.IGNORECASE),
     re.compile(r"\bsubmit\s+application\b", re.IGNORECASE),
     re.compile(r"\beasy\s+apply\b", re.IGNORECASE),
     re.compile(r"\bresponsibilities\b", re.IGNORECASE),
     re.compile(r"\brequirements\b", re.IGNORECASE),
+    re.compile(r"\bjob\s+description\b", re.IGNORECASE),
 ]
 
-GENERIC_CAREER_PATHS = frozenset({"", "/", "/careers", "/careers/", "/jobs", "/jobs/", "/open-positions", "/open-positions/"})
-TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#.-]{2,}", re.IGNORECASE)
+GENERIC_CAREER_PATHS = frozenset({"", "/", "/careers", "/jobs", "/open-positions", "/search-jobs"})
+AUTHWALL_SEGMENTS = ("/authwall", "/login", "/signin", "/checkpoint")
+LOCALE_PREFIX_RE = re.compile(r"^/[a-z]{2}(?:-[a-z]{2})?(?=/|$)", re.IGNORECASE)
+TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9+#-]{2,}", re.IGNORECASE)
 STOP_TOKENS = frozenset({
     "the", "and", "for", "with", "this", "that", "from", "will", "have", "are",
     "you", "our", "your", "role", "work", "team", "manage", "skills", "years",
 })
+
+
+def _normalize_url_path(raw_url: str) -> str:
+    path = (urlparse(raw_url).path or "/").lower().rstrip("/") or "/"
+    stripped = LOCALE_PREFIX_RE.sub("", path)
+    return (stripped.rstrip("/") or "/") if stripped != "" else "/"
 
 
 def classify_posting_liveness(
@@ -50,23 +67,37 @@ def classify_posting_liveness(
     if status_code in (401, 403, 429) or status_code >= 500:
         return {"status": "uncertain", "reason": f"http_{status_code}"}
 
+    if final_url:
+        fin_path_raw = (urlparse(final_url).path or "/").lower()
+        if any(seg in fin_path_raw for seg in AUTHWALL_SEGMENTS):
+            return {"status": "uncertain", "reason": "redirected_to_authwall"}
+
     if requested_url and final_url:
-        req_path = urlparse(requested_url).path or "/"
-        fin_path = urlparse(final_url).path or "/"
+        req_path = _normalize_url_path(requested_url)
+        fin_path = _normalize_url_path(final_url)
         if req_path not in GENERIC_CAREER_PATHS and fin_path in GENERIC_CAREER_PATHS:
             return {"status": "closed", "reason": "redirected_to_generic_careers_page"}
 
-    text = (content or "").strip()
-    if not text:
+    raw_text = (content or "").strip()
+    if not raw_text:
         return {"status": "uncertain", "reason": "empty_response"}
+
+    # Strip HTML tags/scripts before pattern matching so soft-404s or script bundles don't skew checks
+    text = analyze_posting(raw_text)["cleaned_text"] or ""
+    if not text:
+        return {"status": "uncertain", "reason": "no_visible_text"}
 
     for pat in CLOSED_PATTERNS:
         m = pat.search(text)
         if m:
             return {"status": "closed", "reason": f"matched_closed_phrase:{m.group(0).lower()}"}
 
-    if any(pat.search(text) for pat in LIVE_CUES) or len(text) > 120:
-        return {"status": "live", "reason": "active_posting_content"}
+    for pat in SOFT_404_OR_AUTHWALL_PATTERNS:
+        if pat.search(text):
+            return {"status": "uncertain", "reason": "soft_404_or_authwall"}
+
+    if any(pat.search(text) for pat in LIVE_CUES):
+        return {"status": "live", "reason": "active_posting_cues"}
 
     return {"status": "uncertain", "reason": "insufficient_signals"}
 
@@ -98,9 +129,9 @@ def _norm_key(value: Optional[str]) -> str:
 
 def _extract_keywords(text: str) -> set[str]:
     return {
-        t.lower()
+        t.strip(".,-").lower()
         for t in TOKEN_RE.findall(text or "")
-        if len(t) >= 3 and t.lower() not in STOP_TOKENS
+        if len(t.strip(".,-")) >= 3 and t.strip(".,-").lower() not in STOP_TOKENS
     }
 
 
@@ -112,16 +143,26 @@ def detect_repost_and_changes(
     description_text: str = "",
     window_days: int = 30,
     exclude_job_id: Optional[int] = None,
+    reference_discovered_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """
-    Detect prior postings of the same company + title in the DB within window_days
+    Detect prior non-duplicate postings of the same company + title within window_days
     and identify added/removed keywords compared to the earliest baseline posting.
     """
     norm_company = _norm_key(company)
     norm_title = _norm_key(title)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
+    ref_dt = reference_discovered_at
+    if ref_dt is not None and ref_dt.tzinfo is None:
+        ref_dt = ref_dt.replace(tzinfo=timezone.utc)
+    anchor_now = ref_dt or datetime.now(timezone.utc)
+    cutoff = anchor_now - timedelta(days=window_days)
 
-    candidates = db.query(Job).order_by(Job.discovered_at.asc()).all()
+    candidates = (
+        db.query(Job)
+        .filter(Job.duplicate_of_id.is_(None))
+        .order_by(Job.discovered_at.asc())
+        .all()
+    )
     prior_matches: List[Job] = []
     for job in candidates:
         if exclude_job_id is not None and job.id == exclude_job_id:
@@ -131,6 +172,8 @@ def detect_repost_and_changes(
             if disc.tzinfo is None:
                 disc = disc.replace(tzinfo=timezone.utc)
             if disc < cutoff:
+                continue
+            if ref_dt is not None and disc >= ref_dt:
                 continue
         if _norm_key(job.company) == norm_company and _norm_key(job.title) == norm_title:
             prior_matches.append(job)

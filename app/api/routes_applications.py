@@ -1,12 +1,14 @@
 """
 API endpoints for application queueing, approval workflow, submission handoff, and tracking.
 """
+import re
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
+from app.config import settings
 from app.database.database import get_db
 from app.database.models import Application, ApplicationAnswer, ApplicationEvent, FollowUp, Job, JobScore
 from app.applications.application_manager import ApplicationManager
@@ -19,6 +21,21 @@ from app.core.scheduler import schedule_followup_cadence, get_due_followups
 from app.services.export_service import ExportService
 
 router = APIRouter()
+
+
+def _parse_generated_docs(notes: Optional[str]) -> Dict[str, Optional[str]]:
+    text = notes or ""
+    docs: Dict[str, Optional[str]] = {"cover_letter_docx": None, "cv_pdf": None, "cv_html": None}
+    patterns = {
+        "cover_letter_docx": r"Cover letter:\s*([^\s|]+)",
+        "cv_pdf": r"ATS CV PDF:\s*([^\s|]+)",
+        "cv_html": r"ATS CV HTML:\s*([^\s|]+)",
+    }
+    for key, pat in patterns.items():
+        m = re.search(pat, text)
+        if m and m.group(1) != "None":
+            docs[key] = m.group(1)
+    return docs
 
 @router.get("")
 def list_applications(status: Optional[str] = None, limit: int = 50, offset: int = 0, db: Session = Depends(get_db)):
@@ -107,6 +124,8 @@ def get_application_details(application_id: str, db: Session = Depends(get_db)):
         for ap in app.approvals
     ]
 
+    generated_docs = _parse_generated_docs(app.notes)
+
     return {
         "id": app.id,
         "job": {
@@ -127,6 +146,7 @@ def get_application_details(application_id: str, db: Session = Depends(get_db)):
         "submission_result": app.submission_result,
         "applied_at": app.applied_at,
         "notes": app.notes,
+        "generated_docs": generated_docs,
         "answers": answers,
         "approvals": approvals,
         "events": events
@@ -203,16 +223,61 @@ async def create_interview_prep(application_id: str, db: Session = Depends(get_d
 
 @router.post("/{application_id}/followups/cadence")
 def create_followup_cadence(application_id: str, db: Session = Depends(get_db)):
-    """Schedule Day 3 / Day 7 / Day 14 follow-up tasks for an active application."""
+    """Schedule Day 3 / Day 7 / Day 14 follow-up tasks for an active submitted/approved application."""
+    app = db.query(Application).filter(Application.id == application_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail=f"Application '{application_id}' not found")
+    existing_count = len(app.followups)
     try:
         items = schedule_followup_cadence(db, application_id)
+        newly_created = max(0, len(items) - existing_count)
         return {
             "application_id": application_id,
             "scheduled_count": len(items),
+            "newly_scheduled_count": newly_created,
+            "already_scheduled": existing_count > 0 and newly_created == 0,
             "followups": [
-                {"id": fu.id, "due_date": fu.due_date, "action_required": fu.action_required}
+                {"id": fu.id, "due_date": fu.due_date, "action_required": fu.action_required, "completed": fu.completed}
                 for fu in items
             ],
         }
     except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/followups/{followup_id}/complete")
+def complete_followup_item(followup_id: int, notes: str = "", db: Session = Depends(get_db)):
+    """Mark a follow-up task completed."""
+    try:
+        fu = StatusTracker.complete_followup(db, followup_id)
+        if notes:
+            fu.notes = notes
+            db.commit()
+            db.refresh(fu)
+        return {"id": fu.id, "completed": fu.completed, "completed_at": fu.completed_at}
+    except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/{application_id}/documents/{doc_type}")
+def download_generated_document(application_id: str, doc_type: str, db: Session = Depends(get_db)):
+    """Download a generated document (cover_letter_docx, cv_pdf, cv_html) safely from GENERATED_DOCS_DIR."""
+    app = db.query(Application).filter(Application.id == application_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found")
+    docs = _parse_generated_docs(app.notes)
+    filename = docs.get(doc_type)
+    if not filename:
+        raise HTTPException(status_code=404, detail=f"Document '{doc_type}' not found for this application")
+
+    base_dir = settings.GENERATED_DOCS_DIR.resolve()
+    target = (base_dir / filename).resolve()
+    if not target.is_relative_to(base_dir) or not target.exists():
+        raise HTTPException(status_code=404, detail="Generated document file not found on disk")
+
+    media_map = {
+        "cover_letter_docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "cv_pdf": "application/pdf",
+        "cv_html": "text/html",
+    }
+    return FileResponse(path=str(target), filename=target.name, media_type=media_map.get(doc_type, "application/octet-stream"))

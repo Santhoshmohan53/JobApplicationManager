@@ -1,19 +1,19 @@
 """
-Workflow orchestrator coordinating discovery, duplicate detection, scoring,
-and application queuing.
+Workflow orchestrator coordinating discovery, posting sanitization, duplicate detection,
+scoring, and application queuing.
 """
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import json
 from sqlalchemy.orm import Session
 
-from app.database.models import Job, JobRequirement, JobScore, Application, JobSource, utcnow
 from app.matching.duplicate_detector import DuplicateDetector
 from app.matching.job_matcher import JobMatcher
 from app.matching.posting_guard import analyze_posting
 from app.matching.liveness import detect_repost_and_changes
 from app.applications.application_manager import ApplicationManager
-from app.database.repositories import JobRepository, CandidateRepository
+from app.database.repositories import JobRepository
 from app.core.logging_config import logger
+
 
 class ApplicationWorkflow:
     def __init__(self):
@@ -22,18 +22,20 @@ class ApplicationWorkflow:
     async def ingest_job(self, db: Session, job_data: dict, auto_score_candidate_id: Optional[int] = None) -> Dict[str, Any]:
         """
         Ingest a discovered job listing:
-        1. Multi-signal duplicate detection
-        2. Ingestion into database
-        3. Match scoring if candidate provided and not duplicate
+        1. PostingGuard sanitization & ATS host check (before dedup/storage)
+        2. Multi-signal duplicate detection & repost check
+        3. Ingestion into database (with guard metadata persisted)
+        4. Match scoring if candidate provided and not duplicate
         """
-        is_dup, master_id, confidence, reason = DuplicateDetector.check_duplicate(db, job_data)
+        raw_desc = job_data.get("description_raw", "")
+        guard_result = analyze_posting(raw_desc, job_url=job_data.get("job_url"))
+        sanitized_text = guard_result["cleaned_text"]
 
+        sanitized_job_data = dict(job_data)
+        sanitized_job_data["description_raw"] = sanitized_text
+
+        is_dup, master_id, confidence, reason = DuplicateDetector.check_duplicate(db, sanitized_job_data)
         canonical_url = DuplicateDetector.canonicalize_url(job_data.get("job_url", ""))
-        guard_result = analyze_posting(
-            job_data.get("description_raw", ""),
-            job_url=job_data.get("job_url"),
-        )
-        sanitized_text = guard_result["cleaned_text"] or job_data.get("description_raw", "")
         repost_info = detect_repost_and_changes(
             db,
             company=job_data["company"],
@@ -56,23 +58,29 @@ class ApplicationWorkflow:
             "canonical_url": canonical_url,
             "description_raw": sanitized_text,
             "description_normalized": DuplicateDetector.normalize_text(sanitized_text),
-            "duplicate_of_id": master_id if is_dup else None
+            "duplicate_of_id": master_id if is_dup else None,
         }
 
-        # Extracted requirements if provided
-        reqs_data = None
-        if "requirements" in job_data:
-            reqs = job_data["requirements"]
-            elig_flags = dict(reqs.get("eligibility", {}))
-            elig_flags["_security_verdict"] = guard_result["verdict"]
-            elig_flags["_host_classification"] = guard_result["host_check"]["classification"]
-            reqs_data = {
-                "extracted_skills": json.dumps(reqs.get("skills", [])),
-                "required_experience_years": reqs.get("experience_years", 0.0),
-                "required_education": reqs.get("education"),
-                "industry": reqs.get("industry"),
-                "eligibility_flags": json.dumps(elig_flags)
-            }
+        security_findings = {
+            "instruction_lines": guard_result["instruction_lines"],
+            "tampering_flags": guard_result["tampering_flags"],
+            "mixed_script_words": guard_result["mixed_script_words"],
+            "hidden_blocks_count": len(guard_result["hidden_blocks"]),
+        }
+
+        reqs = job_data.get("requirements") or {}
+        elig_flags = dict(reqs.get("eligibility", {}))
+        elig_flags["_security_verdict"] = guard_result["verdict"]
+        elig_flags["_host_classification"] = guard_result["host_check"]["classification"]
+        elig_flags["_security_findings"] = security_findings
+
+        reqs_data = {
+            "extracted_skills": json.dumps(reqs.get("skills", [])),
+            "required_experience_years": reqs.get("experience_years", 0.0),
+            "required_education": reqs.get("education"),
+            "industry": reqs.get("industry"),
+            "eligibility_flags": json.dumps(elig_flags),
+        }
 
         job = JobRepository.create_job(db, job_record_data, reqs_data)
         logger.info(
@@ -93,15 +101,10 @@ class ApplicationWorkflow:
             "score": score_rec.overall_score if score_rec else None,
             "security_verdict": guard_result["verdict"],
             "host_classification": guard_result["host_check"]["classification"],
-            "security_findings": {
-                "instruction_lines": guard_result["instruction_lines"],
-                "tampering_flags": guard_result["tampering_flags"],
-                "mixed_script_words": guard_result["mixed_script_words"],
-                "hidden_blocks_count": len(guard_result["hidden_blocks"]),
-            },
+            "security_findings": security_findings,
             "repost_info": repost_info,
         }
 
-    async def prepare_application_for_job(self, db: Session, job_id: int, candidate_id: int) -> Application:
+    async def prepare_application_for_job(self, db: Session, job_id: int, candidate_id: int):
         """Prepare application and queue for mandatory approval."""
         return await ApplicationManager.prepare_application(db, job_id, candidate_id)

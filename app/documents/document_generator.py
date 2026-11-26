@@ -13,12 +13,21 @@ from app.ai.prompts import templates
 from app.ai.provider_base import AIProviderBase
 from app.config import settings
 from app.core.logging_config import logger
-from app.documents.cv_tailor import render_ats_cv_html, render_html_to_pdf
+from app.documents.cv_tailor import _prioritize_skills, render_ats_cv_html, render_html_to_pdf
 from app.documents.fact_verifier import verify_generated_claims, verify_pdf_ats
 
 
 def _safe_slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", text or "Company").strip("_") or "Company"
+
+
+def _strip_salutation_and_signoff(text: str) -> str:
+    lines = [ln.strip() for ln in (text or "").splitlines()]
+    while lines and (not lines[0] or re.match(r"^(?:dear|hello|hi)\b.*[,:]$", lines[0], re.IGNORECASE)):
+        lines.pop(0)
+    while lines and (not lines[-1] or re.match(r"^(?:sincerely|regards|best\s+regards|yours\s+truly)[,.]?$", lines[-1], re.IGNORECASE)):
+        lines.pop()
+    return "\n".join(lines).strip()
 
 
 def _deterministic_cover_letter_paragraphs(candidate_profile: Dict[str, Any], job_details: Dict[str, Any]) -> List[str]:
@@ -116,21 +125,29 @@ class DocumentGenerator:
 
         try:
             drafter_prompt = templates.build_cover_letter_drafter_prompt(candidate_profile, job_details)
-            draft = await ai_provider.generate(drafter_prompt)
-            if not draft or draft.startswith("[AI "):
+            raw_draft = await ai_provider.generate(drafter_prompt)
+            if not raw_draft or raw_draft.startswith("[AI "):
                 raise RuntimeError("AI provider unavailable for drafting")
+            draft = _strip_salutation_and_signoff(raw_draft)
 
             reviewer_prompt = templates.build_cover_letter_reviewer_prompt(draft, candidate_profile, job_details)
-            revised = await ai_provider.generate(reviewer_prompt)
-            final_text = revised.strip() if revised and not revised.startswith("[AI ") else draft.strip()
+            raw_revised = await ai_provider.generate(reviewer_prompt)
+            revised = _strip_salutation_and_signoff(raw_revised) if raw_revised and not raw_revised.startswith("[AI ") else ""
 
-            verification = verify_generated_claims(final_text, candidate_profile, source_cv_text)
+            candidate_text = revised or draft
+            verification = verify_generated_claims(candidate_text, candidate_profile, source_cv_text)
+            if not verification["passed"] and revised and draft:
+                draft_ver = verify_generated_claims(draft, candidate_profile, source_cv_text)
+                if draft_ver["passed"]:
+                    candidate_text = draft
+                    verification = draft_ver
+
             if not verification["passed"]:
                 logger.warning("AI cover letter failed fact verification (%s); falling back to grounded template.", verification)
                 fallback_text = "\n\n".join(fallback_paras)
                 return fallback_paras, verify_generated_claims(fallback_text, candidate_profile, source_cv_text)
 
-            paras = [p.strip() for p in final_text.split("\n\n") if p.strip()]
+            paras = [p.strip() for p in candidate_text.split("\n\n") if p.strip()]
             return (paras or fallback_paras), verification
         except Exception as exc:
             logger.warning("Drafter-reviewer cover letter fallback triggered: %s", exc)
@@ -175,10 +192,14 @@ class DocumentGenerator:
         ats_report: Dict[str, Any] = {"passed": False, "skipped": True}
         if render_pdf:
             await render_html_to_pdf(cv_html_str, cv_pdf_path)
+            prioritized_kws = _prioritize_skills(
+                list(candidate_profile.get("skills") or []),
+                job_details.get("description", ""),
+            )[:12]
             ats_report = verify_pdf_ats(
                 cv_pdf_path,
                 expected_email=candidate_profile.get("email"),
-                target_keywords=candidate_profile.get("skills", [])[:8],
+                target_keywords=prioritized_kws,
             )
 
         return {
