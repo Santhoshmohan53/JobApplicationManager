@@ -60,13 +60,32 @@ class ApplicationManager:
             "description": job.description_raw
         }
 
-        # Generate cover letter if requested
+        ai_provider = await model_router.resolve_active_provider("drafting")
+
+        # Generate tailored cover letter + ATS CV PDF with fact & ATS verification
         cover_letter_path = None
-        if generate_cover_letter:
-            try:
-                cover_letter_path = DocumentGenerator.generate_cover_letter(cand_profile, job_details)
-            except Exception as e:
-                logger.warning("Could not generate cover letter docx: %s", e)
+        doc_bundle_summary = "None"
+        try:
+            source_cv_text = primary_resume.raw_text if primary_resume else ""
+            if generate_cover_letter:
+                bundle = await DocumentGenerator.generate_tailored_application_docs(
+                    candidate_profile=cand_profile,
+                    job_details=job_details,
+                    ai_provider=ai_provider,
+                    source_cv_text=source_cv_text,
+                    render_pdf=True,
+                )
+                cover_letter_path = bundle["cover_letter_docx"]
+                cv_pdf_path = bundle.get("cv_pdf")
+                fact_ok = bundle["fact_verification"]["passed"]
+                ats_ok = bundle["ats_verification"].get("passed", False)
+                doc_bundle_summary = (
+                    f"Cover letter: {cover_letter_path.name} | "
+                    f"ATS CV PDF: {cv_pdf_path.name if cv_pdf_path else 'None'} | "
+                    f"FactCheck={'PASS' if fact_ok else 'WARN'} | ATS={'PASS' if ats_ok else 'WARN'}"
+                )
+        except Exception as e:
+            logger.warning("Could not generate tailored application docs: %s", e)
 
         # Create application in QUEUED_FOR_APPROVAL state
         app = Application(
@@ -75,7 +94,7 @@ class ApplicationManager:
             resume_id=primary_resume.id if primary_resume else None,
             status="QUEUED_FOR_APPROVAL",
             submission_method="MANUAL_ASSISTED",
-            notes=f"Cover letter: {cover_letter_path.name if cover_letter_path else 'None'}"
+            notes=doc_bundle_summary,
         )
         db.add(app)
         db.flush()
@@ -85,8 +104,7 @@ class ApplicationManager:
             "Why are you interested in this role?",
             "What is your relevant experience with the required tech stack?"
         ]
-        
-        ai_provider = model_router.get_provider("drafting")
+
         drafted_answers = await ai_provider.draft_application_answers(questions, cand_profile, job_details)
 
         for q_text in questions:
