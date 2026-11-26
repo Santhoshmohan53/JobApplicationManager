@@ -19,7 +19,14 @@ async def get_system_status(db: Session = Depends(get_db)):
     """Comprehensive system status report for dashboard and monitoring."""
     integrity = check_database_integrity()
     routing_status = await model_router.get_routing_status()
-    ai_health = routing_status["tier1_primary_reasoner"]["health"]
+    active_health = (
+        routing_status["llamacpp_provider"]["health"]
+        if routing_status.get("provider_mode") == "llamacpp"
+        else routing_status["tier1_primary_reasoner"]["health"]
+    )
+    if routing_status.get("provider_mode") == "auto" and active_health.get("status") != "online":
+        if routing_status["llamacpp_provider"]["health"].get("status") == "online":
+            active_health = routing_status["llamacpp_provider"]["health"]
 
     recent_errors = db.query(SystemEvent).filter(
         SystemEvent.severity.in_(["ERROR", "CRITICAL"])
@@ -38,11 +45,13 @@ async def get_system_status(db: Session = Depends(get_db)):
             "integrity": integrity
         },
         "ai_provider": {
-            "health": ai_health,
-            "architecture": "Dual-Tier Dynamic Router (Option A)",
+            "mode": routing_status.get("provider_mode", settings.AI_PROVIDER),
+            "health": active_health,
+            "architecture": "Dynamic Multi-Provider Router (Ollama + llama.cpp)",
             "tier1_primary_reasoner": routing_status["tier1_primary_reasoner"],
             "tier2_fast_extractor": routing_status["tier2_fast_extractor"],
-            "configured_model": settings.OLLAMA_MODEL,
+            "llamacpp_provider": routing_status["llamacpp_provider"],
+            "configured_model": settings.LLAMACPP_MODEL if routing_status.get("provider_mode") == "llamacpp" else settings.OLLAMA_MODEL,
             "fast_model": settings.OLLAMA_FAST_MODEL
         },
         "browser_automation": {

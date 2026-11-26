@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config import settings
 from app.ai.provider_base import AIProviderBase
+from app.ai.prompts import templates
 from app.core.logging_config import logger
 
 class OllamaProvider(AIProviderBase):
@@ -107,13 +108,7 @@ class OllamaProvider(AIProviderBase):
 
     async def evaluate_job_match(self, candidate_profile: Dict[str, Any], job_details: Dict[str, Any]) -> Dict[str, Any]:
         """Evaluate candidate match against job requirements."""
-        prompt = (
-            f"Evaluate candidate profile for this job.\n\n"
-            f"Candidate: {json.dumps(candidate_profile, default=str)}\n\n"
-            f"Job Details: {json.dumps(job_details, default=str)}\n\n"
-            f"Assess matching skills, missing skills, and provide an objective evaluation."
-        )
-        sys_p = "You are an objective hiring analyst. Never assume or invent qualifications not present in the candidate profile."
+        sys_p, prompt = templates.build_evaluate_match_prompts(candidate_profile, job_details)
         try:
             return {"status": "success", "analysis": await self.generate(prompt, system_prompt=sys_p)}
         except Exception as e:
@@ -121,11 +116,7 @@ class OllamaProvider(AIProviderBase):
 
     async def extract_job_requirements(self, job_description: str) -> Dict[str, Any]:
         """Extract structured technical skills and requirements."""
-        prompt = (
-            f"Extract technical skills, required experience, education, and eligibility constraints from this job description:\n\n"
-            f"{job_description}"
-        )
-        sys_p = "Extract only factual requirements stated in the text. Do not hallucinate."
+        sys_p, prompt = templates.build_extract_requirements_prompts(job_description)
         try:
             return {"status": "success", "requirements": await self.generate(prompt, system_prompt=sys_p)}
         except Exception as e:
@@ -136,14 +127,9 @@ class OllamaProvider(AIProviderBase):
         answers = {}
         for q in questions:
             try:
-                prompt = (
-                    f"Draft a concise, factual answer to this application question based STRICTLY on the candidate profile:\n"
-                    f"Question: {q}\n\n"
-                    f"Candidate Profile: {json.dumps(candidate_profile, default=str)}\n\n"
-                    f"RULE: Never invent past companies, degrees, dates, skills, or achievements. If unknown, state clearly that it is not specified."
-                )
+                prompt = templates.build_application_answer_prompt(q, candidate_profile, job_details)
                 ans = await self.generate(prompt)
-                answers[q] = ans.strip() if ans and not ans.startswith("[AI Provider") else "Fact-based draft aligned with master candidate profile."
+                answers[q] = ans.strip() if ans and not ans.startswith("[AI ") else "Fact-based draft aligned with master candidate profile."
             except Exception as e:
                 logger.warning("Error drafting answer for question '%s': %s", q, e)
                 answers[q] = "Fact-based draft aligned with master candidate profile."
