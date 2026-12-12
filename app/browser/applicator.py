@@ -77,7 +77,10 @@ class PlatformApplicator:
         try:
             page = await bm.initialize()
             await page.goto(job_url, wait_until="domcontentloaded", timeout=settings.BROWSER_TIMEOUT_MS)
-            await page.wait_for_timeout(2000)
+            try:
+                await page.locator("body").wait_for(state="visible", timeout=5000)
+            except Exception:
+                pass
 
             challenge = await bm.check_for_captcha_or_challenge()
             if challenge.get("challenge_detected"):
@@ -199,10 +202,12 @@ class PlatformApplicator:
                 proof_screenshot=proof,
             )
 
-        easy_btn = page.locator("button.jobs-apply-button:has-text('Easy Apply')").first
+        easy_btn = page.locator(
+            "button[aria-label*='Easy Apply'], button.jobs-apply-button:has-text('Easy Apply'), button:has-text('Easy Apply')"
+        ).first
         if await easy_btn.count() == 0:
             # External company ATS Apply button (non-Easy Apply) -> follow & automate
-            ext_btn = page.locator("button.jobs-apply-button, a.jobs-apply-button").first
+            ext_btn = page.locator("button.jobs-apply-button, a.jobs-apply-button, a[aria-label*='Apply']").first
             if await ext_btn.count() > 0:
                 target_page = await self._click_and_follow_popup(page, ext_btn)
                 return await self._submit_external_ats(
@@ -220,9 +225,12 @@ class PlatformApplicator:
                 )
             return None
 
-        await human_pause(1.0, 2.2)
+        await human_pause(0.15, 0.35)
         await easy_btn.click()
-        await human_pause(1.2, 2.4)
+        try:
+            await page.locator("div.jobs-easy-apply-modal, div[role='dialog'], div.authwall-sign-in-form").first.wait_for(state="visible", timeout=5000)
+        except Exception:
+            await human_pause(0.3, 0.6)
 
         if self._looks_like_login_page(page.url) or await page.locator("div.authwall-sign-in-form").count() > 0:
             return SubmissionOutcome(
@@ -236,7 +244,7 @@ class PlatformApplicator:
             modal = page.locator("div.jobs-easy-apply-modal, div[role='dialog']").first
             container = modal if await modal.count() > 0 else page
             await qa.fill_container_fields(container, resume_path=resume_path)
-            await human_pause(0.6, 1.3)
+            await human_pause(0.15, 0.3)
 
             submit_btn = page.locator("button[aria-label='Submit application'], button:has-text('Submit application')").first
             if await submit_btn.count() > 0 and await submit_btn.is_visible():
@@ -618,7 +626,7 @@ class PlatformApplicator:
         )
         chrome_exe = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
         browser = Browser(
-            kind="chrome" if chrome_exe.exists() else "chromium",
+            kind="chromium",
             executable_path=str(chrome_exe) if chrome_exe.exists() else None,
             headless=settings.BROWSER_HEADLESS,
             user_data_dir=str(profile_dir),
@@ -636,10 +644,17 @@ class PlatformApplicator:
             "drafted_answers": drafted_answers or [],
         }, ensure_ascii=False)
 
+        stop_note = (
+            "IMPORTANT DRY-RUN RULE: Fill out the form and stop BEFORE clicking the final Submit button. "
+            "Report status as REQUIRES_VERIFICATION.\n"
+            if settings.SUBMISSION_STOP_BEFORE_SUBMIT
+            else ""
+        )
         task = (
             f"Navigate to {job_url} and submit the job application for '{job_title}' at '{company}' on {self.source_code}.\n"
             f"Candidate profile (USE ONLY THESE FACTS, NEVER INVENT DATA): {profile_json}\n"
             f"Cover letter excerpt: {(cover_letter or '')[:600]}\n"
+            f"{stop_note}"
             "Rules:\n"
             "1. If the page asks you to log in or shows a CAPTCHA/anti-bot check, STOP immediately and report REQUIRES_LOGIN or REQUIRES_VERIFICATION.\n"
             "2. If clicking Apply opens an external company ATS (Workday, Greenhouse, Lever, SmartRecruiters, Taleo, company career page): fill out the application form using the candidate profile, upload the CV, and submit it; ONLY report REQUIRES_MANUAL_APPLY if it strictly forces creating a brand-new account/password or hits an unsolvable blocker.\n"
@@ -673,6 +688,12 @@ class PlatformApplicator:
                     external_url=job_url,
                 )
             if '"status": "submitted"' in low or any(p in low for p in self.CONFIRMATION_PHRASES):
+                if settings.SUBMISSION_STOP_BEFORE_SUBMIT:
+                    return SubmissionOutcome(
+                        status="REQUIRES_VERIFICATION",
+                        method="DRY_RUN_STOP_BEFORE_SUBMIT",
+                        message=f"Dry-run (SUBMISSION_STOP_BEFORE_SUBMIT=True) blocked SUBMITTED state: {final_text[:300]}",
+                    )
                 return SubmissionOutcome(
                     status="SUBMITTED",
                     method="AUTOMATED_BROWSER_USE",

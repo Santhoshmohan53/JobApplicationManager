@@ -132,16 +132,19 @@ class CVParser:
         sections["skills"] = sorted(list(found_skills))
 
         # 5. Extract Education items
-        edu_keywords = ["Bachelor", "Master", "B.Sc", "M.Sc", "B.Tech", "M.Tech", "PhD", "University", "College", "Degree"]
+        edu_keywords = ["Bachelor", "Master", "MBA", "B.Sc", "M.Sc", "B.Tech", "M.Tech", "PhD", "University", "College", "Degree"]
         edu_entries = []
         for line in lines:
+            stripped = line.lstrip()
+            if stripped.startswith(("▸", "•", "-", "*")) or "master services" in line.lower():
+                continue
             if any(k.lower() in line.lower() for k in edu_keywords):
                 if len(line) < 150:
                     edu_entries.append(line)
         sections["education"] = edu_entries[:5]
 
         # 6. Extract Certification items
-        cert_keywords = ["Certified", "Certification", "AWS Certified", "Cisco", "PMP", "Scrum Master", "Certificate"]
+        cert_keywords = ["Certified", "Certification", "AWS Certified", "Cisco", "PMP", "Scrum Master", "Certificate", "CIPS", "MCIPS", "FCCM", "Pursuing", "Student Member"]
         cert_entries = []
         for line in lines:
             if any(k.lower() in line.lower() for k in cert_keywords):

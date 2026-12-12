@@ -16,7 +16,8 @@ def db():
     finally:
         session.close()
 
-def test_submission_without_approval_is_blocked(db):
+@pytest.mark.asyncio
+async def test_submission_without_approval_is_blocked(db):
     """Test that submitting an unapproved application raises PermissionError."""
     source = db.query(JobSource).first()
     cand = db.query(Candidate).first() or Candidate(name="Test Cand", email="cand.guardrail@test.com")
@@ -43,10 +44,11 @@ def test_submission_without_approval_is_blocked(db):
 
     # Attempting to submit must raise PermissionError
     with pytest.raises(PermissionError) as exc_info:
-        SubmissionManager.submit_application(db, app.id)
+        await SubmissionManager.submit_application(db, app.id)
     assert "has not been explicitly approved" in str(exc_info.value)
 
-def test_approval_and_submission_workflow(db):
+@pytest.mark.asyncio
+async def test_approval_and_submission_workflow(db):
     """Test approval transition and subsequent submission handoff."""
     source = db.query(JobSource).first()
     cand = db.query(Candidate).first()
@@ -73,12 +75,10 @@ def test_approval_and_submission_workflow(db):
     approved_app = ApprovalManager.approve_application(db, app.id, approved_by="user", comments="Verified details")
     assert approved_app.status == "APPROVED"
 
-    # Now submit
-    submitted_app = SubmissionManager.submit_application(db, app.id, submission_method="MANUAL_ASSISTED")
-    assert submitted_app.status == "SUBMITTED"
-    assert submitted_app.applied_at is not None
+    # Now submit (MANUAL_ASSISTED transitions to REQUIRES_MANUAL_APPLY without falsely claiming SUBMITTED)
+    submitted_app = await SubmissionManager.submit_application(db, app.id, submission_method="MANUAL_ASSISTED")
+    assert submitted_app.status == "REQUIRES_MANUAL_APPLY"
+    assert submitted_app.applied_at is None
 
-    # Duplicate submission attempt must fail
-    with pytest.raises(ValueError) as exc:
-        SubmissionManager.submit_application(db, app.id)
-    assert "already submitted" in str(exc.value)
+    # Duplicate submission attempt is tested in test_submission_manager.py
+    assert submitted_app.submission_method == "MANUAL_ASSISTED"

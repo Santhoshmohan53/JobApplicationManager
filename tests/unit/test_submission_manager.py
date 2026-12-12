@@ -68,6 +68,8 @@ def test_manual_assisted_never_marks_submitted(db_session):
 
 @pytest.mark.parametrize("source_code", ["linkedin", "indeed", "naukri_gulf", "foundit"])
 def test_automated_submission_verified_sets_submitted(db_session, monkeypatch, source_code):
+    from app.config import settings
+    monkeypatch.setattr(settings, "SUBMISSION_STOP_BEFORE_SUBMIT", False)
     app = _seed_application(db_session, source_code=source_code, status="APPROVED")
 
     async def fake_submit(self, **kwargs):
@@ -85,6 +87,27 @@ def test_automated_submission_verified_sets_submitted(db_session, monkeypatch, s
     assert updated.status == "SUBMITTED"
     assert updated.applied_at is not None
     assert "logs/submissions/" in updated.submission_result
+
+
+def test_stop_before_submit_blocks_submitted_state(db_session, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "SUBMISSION_STOP_BEFORE_SUBMIT", True)
+    app = _seed_application(db_session, source_code="linkedin", status="APPROVED")
+
+    async def fake_submit(self, **kwargs):
+        return SubmissionOutcome(
+            status="SUBMITTED",
+            method="AUTOMATED_EASY_APPLY",
+            message="Simulated submit",
+            proof_screenshot=f"logs/submissions/{app.id}.png",
+        )
+
+    from app.browser.connectors.base import JobSourceConnector
+    monkeypatch.setattr(JobSourceConnector, "submit_application", fake_submit)
+
+    updated = asyncio.run(SubmissionManager.submit_application(db_session, app.id, submission_method="AUTOMATED"))
+    assert updated.status == "REQUIRES_VERIFICATION"
+    assert updated.applied_at is None
 
 
 def test_automated_external_ats_sets_requires_manual_apply(db_session, monkeypatch):

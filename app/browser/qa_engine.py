@@ -13,23 +13,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.core.logging_config import logger
 
 
-async def human_pause(min_sec: float = 0.6, max_sec: float = 1.6) -> None:
-    """Sleep for a randomized human-like duration."""
+async def human_pause(min_sec: float = 0.08, max_sec: float = 0.2) -> None:
+    """Brief pause for UI event settlement."""
     await asyncio.sleep(random.uniform(min_sec, max_sec))
 
 
 async def human_type(locator: Any, text: str) -> None:
-    """Clear and type text with randomized per-keystroke delay."""
+    """Deterministically fill text input using Playwright's native fill()."""
     value = str(text or "").strip()
     if not value:
         return
-    await locator.click()
-    await human_pause(0.15, 0.35)
-    try:
-        await locator.fill("")
-    except Exception:
-        pass
-    await locator.type(value, delay=random.randint(45, 105))
+    await locator.fill(value)
 
 
 class ScreeningQAEngine:
@@ -137,7 +131,7 @@ class ScreeningQAEngine:
                 try:
                     await file_inputs.nth(i).set_input_files(str(Path(resume_path).resolve()))
                     filled += 1
-                    await human_pause(0.5, 1.0)
+                    await human_pause(0.1, 0.2)
                 except Exception as exc:
                     logger.debug("File upload skipped: %s", exc)
 
@@ -159,7 +153,7 @@ class ScreeningQAEngine:
                 if answer:
                     await human_type(field, answer)
                     filled += 1
-                    await human_pause(0.35, 0.85)
+                    await human_pause(0.05, 0.15)
             except Exception as exc:
                 logger.debug("Text field fill skipped: %s", exc)
 
@@ -189,7 +183,7 @@ class ScreeningQAEngine:
                 if best_val:
                     await sel.select_option(value=best_val)
                     filled += 1
-                    await human_pause(0.3, 0.7)
+                    await human_pause(0.05, 0.15)
             except Exception as exc:
                 logger.debug("Select fill skipped: %s", exc)
 
@@ -217,7 +211,7 @@ class ScreeningQAEngine:
                     if ans_low == rlabel or ans_low in rlabel:
                         await radios.nth(j).click()
                         filled += 1
-                        await human_pause(0.3, 0.7)
+                        await human_pause(0.05, 0.15)
                         break
             except Exception as exc:
                 logger.debug("Radio fieldset fill skipped: %s", exc)

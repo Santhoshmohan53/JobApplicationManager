@@ -14,6 +14,7 @@ class JobSourceConnector(ABC):
         self.base_url = base_url
         self.browser_manager = BrowserManager(profile_name=source_code)
         self.is_authenticated = False
+        self.last_access_error: Optional[str] = None
 
     @abstractmethod
     async def connect(self) -> bool:

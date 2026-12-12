@@ -38,12 +38,13 @@ async def get_system_status(db: Session = Depends(get_db)):
             "integrity": integrity
         },
         "ai_provider": {
+            "provider": settings.AI_PROVIDER,
             "health": ai_health,
-            "architecture": "Dual-Tier Dynamic Router (Option A)",
+            "architecture": "Bare-Metal llama.cpp (:8089)" if settings.AI_PROVIDER == "llamacpp" else "Ollama Dual-Tier Router",
             "tier1_primary_reasoner": routing_status["tier1_primary_reasoner"],
             "tier2_fast_extractor": routing_status["tier2_fast_extractor"],
-            "configured_model": settings.OLLAMA_MODEL,
-            "fast_model": settings.OLLAMA_FAST_MODEL
+            "configured_model": model_router.primary_model_name,
+            "fast_model": model_router.fast_model_name
         },
         "browser_automation": {
             "headless": settings.BROWSER_HEADLESS,

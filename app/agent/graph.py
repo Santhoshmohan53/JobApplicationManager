@@ -22,6 +22,7 @@ from app.browser.connectors.base import JobSourceConnector
 from app.browser.connectors.foundit import FounditConnector
 from app.browser.connectors.indeed import IndeedConnector
 from app.browser.connectors.linkedin import LinkedInConnector
+from app.browser.connectors.monster import MonsterConnector
 from app.browser.connectors.naukri_gulf import NaukriGulfConnector
 from app.config import settings
 from app.core.logging_config import logger
@@ -35,6 +36,7 @@ CONNECTOR_REGISTRY: Dict[str, Type[JobSourceConnector]] = {
     "indeed": IndeedConnector,
     "naukri_gulf": NaukriGulfConnector,
     "foundit": FounditConnector,
+    "monster": MonsterConnector,
 }
 
 
@@ -139,7 +141,7 @@ def route_command(state: JobAgentState) -> str:
 async def discover_jobs(state: JobAgentState) -> Dict[str, Any]:
     """Discover jobs across configured connectors (or pass through pre-seeded jobs)."""
     preseeded = state.get("discovered_jobs")
-    if preseeded:
+    if preseeded is not None:
         return {"discovered_jobs": preseeded}
 
     sources = state.get("sources") or _default_sources()
@@ -161,11 +163,30 @@ async def discover_jobs(state: JobAgentState) -> Dict[str, Any]:
         try:
             connected = await connector.connect()
             if not connected:
-                errors.append(f"{source_code}: connector unreachable or blocked")
+                reason = connector.last_access_error or "connector unreachable or blocked"
+                errors.append(f"{source_code}: access_failed - {reason}")
                 continue
             listings = await connector.search_jobs(criteria)
-            for item in listings:
+            if connector.last_access_error:
+                errors.append(f"{source_code}: access_failed - {connector.last_access_error}")
+                continue
+            max_details = int(criteria.get("max_details_per_portal", 10))
+            for idx, item in enumerate(listings):
                 item.setdefault("source_code", source_code)
+                if idx < max_details and item.get("job_url"):
+                    try:
+                        details = await connector.extract_job_details(item["job_url"])
+                        desc = (details.get("description_raw") or "").strip()
+                        if desc:
+                            item["description_raw"] = desc
+                            item["description_extracted"] = True
+                        else:
+                            item["description_extracted"] = False
+                        if details.get("location") and not item.get("location"):
+                            item["location"] = details["location"]
+                    except Exception as det_exc:
+                        logger.debug("Detail extraction failed on %s for %s: %s", source_code, item.get("job_url"), det_exc)
+                        item["description_extracted"] = False
                 discovered.append(item)
         except Exception as exc:
             logger.warning("Discovery error on %s: %s", source_code, exc)
@@ -390,7 +411,7 @@ def report_status(state: JobAgentState) -> Dict[str, Any]:
         "cycle_count": cycle_count,
         "last_run_at": now_iso,
         "status_summary": summary,
-        "discovered_jobs": [],
+        "discovered_jobs": None,
         "messages": [AIMessage(content=reply)],
     }
 

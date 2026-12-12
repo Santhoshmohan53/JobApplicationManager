@@ -1,8 +1,9 @@
 """
 API endpoints for application queueing, approval workflow, submission handoff, and tracking.
 """
+from pathlib import Path
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Body
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
@@ -162,22 +163,66 @@ def transition_status(application_id: str, new_status: str, details: str = "", d
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.post("/{application_id}/mark-applied")
-def mark_applied_copilot(application_id: str, method: str = "COPILOT_EXTENSION", db: Session = Depends(get_db)):
-    """Record an external/Co-pilot Chrome extension submission in the tracker."""
+def mark_applied_copilot(
+    application_id: str,
+    method: str = "COPILOT_EXTENSION",
+    confirmation_text: Optional[str] = None,
+    proof_screenshot: Optional[str] = None,
+    evidence_url: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    """Record a verified external/Co-pilot submission in the tracker (requires approval + evidence)."""
     app = db.query(Application).filter(Application.id == application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Application not found")
+
+    if app.status == "SUBMITTED" or app.applied_at is not None:
+        raise HTTPException(status_code=400, detail=f"Application {application_id} was already submitted at {app.applied_at}.")
+
+    has_approval = app.status in ("APPROVED", "REQUIRES_MANUAL_APPLY", "REQUIRES_VERIFICATION") or any(
+        ap.decision == "APPROVED" for ap in app.approvals
+    )
+    if not has_approval:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Application {application_id} has not been explicitly approved (current status: {app.status}).",
+        )
+
+    body = payload or {}
+    conf_text = (confirmation_text or body.get("confirmation_text") or "").strip()
+    shot_path = (proof_screenshot or body.get("proof_screenshot") or "").strip()
+    ev_url = (evidence_url or body.get("evidence_url") or "").strip()
+    method_val = (body.get("method") or method or "COPILOT_EXTENSION").strip()
+
+    has_valid_shot = bool(shot_path and Path(shot_path).exists())
+    if not (len(conf_text) >= 5 or has_valid_shot or ev_url.startswith("http")):
+        raise HTTPException(
+            status_code=400,
+            detail="Verified submission evidence (confirmation_text, existing proof_screenshot, or evidence_url) is required.",
+        )
+
+    old_status = app.status
     app.status = "SUBMITTED"
-    app.submission_method = method
+    app.submission_method = method_val
     app.applied_at = utcnow()
-    app.submission_result = f"Submitted via {method}"
+    evidence_parts = [p for p in [conf_text, f"url={ev_url}" if ev_url else "", f"proof={shot_path}" if has_valid_shot else ""] if p]
+    app.submission_result = f"Submitted via {method_val} [Evidence: {'; '.join(evidence_parts)}]"
     db.add(ApplicationEvent(
         application_id=app.id,
         event_type="SUBMITTED",
-        details=f"Marked submitted via {method}",
+        old_status=old_status,
+        new_status="SUBMITTED",
+        details=app.submission_result,
     ))
     db.commit()
-    return {"status": "success", "application_id": app.id, "new_status": app.status, "submission_method": app.submission_method}
+    return {
+        "status": "success",
+        "application_id": app.id,
+        "new_status": app.status,
+        "submission_method": app.submission_method,
+        "evidence": evidence_parts,
+    }
 
 @router.get("/export/excel")
 def export_excel(db: Session = Depends(get_db)):

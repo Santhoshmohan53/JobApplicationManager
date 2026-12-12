@@ -2,6 +2,7 @@
 Candidate master profile and CV repository management.
 Ensures no qualification fabrication and preserves original CVs immutably.
 """
+import re
 import shutil
 import json
 from pathlib import Path
@@ -121,6 +122,28 @@ class ProfileManager:
             {"id": r.id, "version": r.version_name, "file_name": r.file_name, "is_primary": r.is_primary}
             for r in candidate.resumes
         ]
+        primary_resume = next((r for r in candidate.resumes if r.is_primary), None) or (
+            candidate.resumes[0] if candidate.resumes else None
+        )
+        raw_cv_text = (primary_resume.raw_text if primary_resume and primary_resume.raw_text else "") or ""
+
+        raw_profile = {}
+        if candidate.raw_profile_data:
+            try:
+                raw_profile = json.loads(candidate.raw_profile_data)
+            except Exception:
+                raw_profile = {}
+
+        # Derive total_experience_years factually from raw_profile or CV text (never invent 3.0)
+        total_exp = raw_profile.get("total_experience_years")
+        if total_exp is None and raw_cv_text:
+            m = re.search(
+                r"(\d{1,2})\+?\s*years?(?:\s+of)?\s+(?:progressive\s+)?(?:experience|building|working|in\b)",
+                raw_cv_text,
+                re.IGNORECASE,
+            )
+            if m:
+                total_exp = float(m.group(1))
 
         return {
             "id": candidate.id,
@@ -136,6 +159,10 @@ class ProfileManager:
             "preferred_industries": json.loads(candidate.preferred_industries or "[]"),
             "preferred_locations": json.loads(candidate.preferred_locations or "[]"),
             "skills": skills,
+            "education": raw_profile.get("education", []),
+            "certifications": raw_profile.get("certifications", []),
+            "total_experience_years": total_exp,
+            "summary": raw_cv_text[:800],
             "resumes": resumes,
             "created_at": candidate.created_at,
             "updated_at": candidate.updated_at

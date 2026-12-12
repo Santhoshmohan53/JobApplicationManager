@@ -11,6 +11,7 @@ from app.matching.duplicate_detector import DuplicateDetector
 from app.matching.job_matcher import JobMatcher
 from app.applications.application_manager import ApplicationManager
 from app.database.repositories import JobRepository, CandidateRepository
+from app.config import settings
 from app.core.logging_config import logger
 
 class ApplicationWorkflow:
@@ -72,6 +73,15 @@ class ApplicationWorkflow:
             "score": score_rec.overall_score if score_rec else None
         }
 
-    async def prepare_application_for_job(self, db: Session, job_id: int, candidate_id: int) -> Application:
-        """Prepare application and queue for mandatory approval."""
-        return await ApplicationManager.prepare_application(db, job_id, candidate_id)
+    async def prepare_application_for_job(
+        self,
+        db: Session,
+        job_id: int,
+        candidate_id: int,
+        min_score: Optional[float] = None,
+    ) -> Application:
+        """Prepare application and queue for mandatory approval, enforcing preparation score threshold."""
+        threshold = float(settings.AGENT_MIN_SCORE) if min_score is None else float(min_score)
+        return await ApplicationManager.prepare_application(
+            db, job_id, candidate_id, min_score=threshold
+        )

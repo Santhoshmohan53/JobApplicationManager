@@ -112,14 +112,20 @@ class SubmissionManager:
             "work_authorization": candidate.work_authorization,
         }
         drafted_answers = [
-            {"question": a.question_text, "answer": a.answer_final or a.answer_draft or ""}
+            {"question": a.question_text, "answer": a.final_answer or a.drafted_answer or ""}
             for a in answers
         ]
         cover_letter = next(
-            (a.answer_final or a.answer_draft for a in answers if "cover letter" in (a.question_text or "").lower()),
+            (a.final_answer or a.drafted_answer for a in answers if "cover letter" in (a.question_text or "").lower()),
             None,
         )
 
+        # Mark transient SUBMITTING state before browser execution for crash recovery
+        app.status = "SUBMITTING"
+        app.submission_method = "AUTOMATED"
+        db.commit()
+
+        from app.config import settings
         connector = connector_cls()
         try:
             outcome = await connector.submit_application(
@@ -132,6 +138,17 @@ class SubmissionManager:
                 cover_letter=cover_letter,
                 drafted_answers=drafted_answers,
             )
+
+            # Enforce stop-before-submit guardrail and require verifiable proof for SUBMITTED
+            if settings.SUBMISSION_STOP_BEFORE_SUBMIT and outcome.status == "SUBMITTED":
+                outcome.status = "REQUIRES_VERIFICATION"
+                outcome.method = "DRY_RUN_STOP_BEFORE_SUBMIT"
+                outcome.message = f"Dry-run guard prevented SUBMITTED state: {outcome.message}"
+
+            if outcome.status == "SUBMITTED" and not outcome.proof_screenshot:
+                outcome.status = "REQUIRES_VERIFICATION"
+                outcome.message = f"Submission lacked proof screenshot; marked REQUIRES_VERIFICATION. ({outcome.message})"
+
             app.status = outcome.status
             app.submission_method = outcome.method
             proof_note = f" [Proof: {outcome.proof_screenshot}]" if outcome.proof_screenshot else ""

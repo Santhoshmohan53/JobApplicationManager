@@ -55,7 +55,13 @@ async def test_langgraph_continuous_checkpoint_cycle(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_runner_once(tmp_path):
+async def test_runner_once(tmp_path, monkeypatch):
+    import app.agent.graph as graph_mod
+
+    async def _mock_discover(state):
+        return {"discovered_jobs": []}
+
+    monkeypatch.setattr(graph_mod, "discover_jobs", _mock_discover)
     ckpt_db = tmp_path / "runner_once.db"
     await run_continuous_loop(
         interval_seconds=1,

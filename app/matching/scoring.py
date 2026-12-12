@@ -43,10 +43,10 @@ class JobScorer:
             req_skills=reqs.get("extracted_skills", []) or job_details.get("skills", [])
         )
 
-        # 3. Experience Match (Max 15)
+        # 3. Experience Match (Max 15) — never assume 3.0y when missing
         exp_score, exp_notes = self._score_experience(
-            cand_exp=candidate_profile.get("total_experience_years", 3.0),
-            req_exp=reqs.get("required_experience_years", 3.0)
+            cand_exp=candidate_profile.get("total_experience_years"),
+            req_exp=reqs.get("required_experience_years", 0.0)
         )
 
         # 4. Industry Relevance (Max 10)
@@ -136,32 +136,43 @@ class JobScorer:
             if job_words & t_words:
                 return max_w * 0.75, f"Partial title match with '{t}'"
 
-        return max_w * 0.3, "Title differs from candidate preferences"
+        return max_w * 0.0, "Title differs from candidate preferences"
 
     def _score_skills(self, cand_skills: List[str], req_skills: List[str]) -> tuple[float, List[str], List[str]]:
         max_w = self.weights["skills_match"]
-        if not req_skills:
-            return max_w * 0.8, cand_skills[:5], []
+        # Filter out pure job-title tokens so titles are never counted as verified skills
+        title_only = {"procurement manager", "head of procurement", "purchasing manager", "hod procurement"}
+        cleaned_reqs = [r for r in (req_skills or []) if r.strip().lower() not in title_only]
+        if not cleaned_reqs:
+            return round(max_w * 0.25, 1), [], []
 
-        cand_set = {s.lower() for s in cand_skills}
+        cand_set = {s.lower().strip() for s in cand_skills}
         matching = []
+        broad_only = []
         missing = []
 
-        for req in req_skills:
+        for req in cleaned_reqs:
             req_clean = req.lower().strip()
-            if any(req_clean == c or req_clean in c or c in req_clean for c in cand_set):
+            matched_cand = [c for c in cand_set if c in req_clean and len(c) >= 5]
+            if req_clean in cand_set or (matched_cand and (len(req_clean.split()) <= 3 or len(matched_cand) >= 2)):
                 matching.append(req)
+            elif matched_cand or any(w in cand_set for w in req_clean.split() if len(w) >= 5):
+                broad_only.append(req)
             else:
                 missing.append(req)
 
-        match_ratio = len(matching) / len(req_skills) if req_skills else 1.0
+        # Verified matches get full weight; broad keyword overlaps get 40% partial credit
+        effective_matches = len(matching) + 0.4 * len(broad_only)
+        match_ratio = min(1.0, effective_matches / len(cleaned_reqs)) if cleaned_reqs else 1.0
         score = max_w * match_ratio
         return round(score, 1), matching, missing
 
-    def _score_experience(self, cand_exp: float, req_exp: float) -> tuple[float, str]:
+    def _score_experience(self, cand_exp: Optional[float], req_exp: float) -> tuple[float, str]:
         max_w = self.weights["experience_match"]
         if req_exp <= 0.0:
-            return max_w, "No strict experience requirement"
+            return (max_w * 0.5, "No strict experience requirement") if cand_exp is None else (max_w, "Experience verified")
+        if cand_exp is None:
+            return 0.0, f"Missing candidate experience vs {req_exp}y required"
         
         diff = cand_exp - req_exp
         if diff >= 0:
@@ -176,12 +187,12 @@ class JobScorer:
     def _score_industry(self, cand_industries: List[str], job_industry: str) -> tuple[float, str]:
         max_w = self.weights["industry_relevance"]
         if not job_industry or not cand_industries:
-            return max_w * 0.8, "Neutral industry alignment"
+            return max_w * 0.3, "Industry unspecified (neutral low)"
         norm_ind = job_industry.lower()
         for ci in cand_industries:
             if ci.lower() in norm_ind or norm_ind in ci.lower():
                 return max_w, f"Direct industry match with '{ci}'"
-        return max_w * 0.4, "Industry not in primary preferences"
+        return 0.0, "Industry not in primary preferences"
 
     def _score_location(self, cand_locations: List[str], cand_pref: str, job_location: str, job_type: str) -> tuple[float, str]:
         max_w = self.weights["location_suitability"]
@@ -201,7 +212,7 @@ class JobScorer:
     def _score_salary(self, cand_salary: str, job_min: Optional[float], job_max: Optional[float]) -> tuple[float, str]:
         max_w = self.weights["salary_suitability"]
         if not job_min and not job_max:
-            return max_w * 0.8, "Salary not disclosed (neutral)"
+            return max_w * 0.5, "Salary not disclosed (neutral)"
         return max_w, "Salary range aligns with expectation"
 
     def _score_other_eligibility(self, candidate_profile: Dict[str, Any], reqs: Dict[str, Any]) -> tuple[float, str]:

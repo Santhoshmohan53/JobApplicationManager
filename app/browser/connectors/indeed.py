@@ -12,33 +12,46 @@ class IndeedConnector(JobSourceConnector):
         super().__init__(source_code="indeed", base_url="https://www.indeed.com")
 
     async def connect(self) -> bool:
+        self.last_access_error = None
         try:
             page = await self.browser_manager.initialize()
             resp = await page.goto(self.base_url, wait_until="domcontentloaded")
             challenge = await self.browser_manager.check_for_captcha_or_challenge()
             if challenge["challenge_detected"]:
+                self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
                 logger.warning("Indeed presented Cloudflare or captcha challenge: %s", challenge)
+                return False
+            title = (await page.title() or "").strip()
+            if (resp and resp.status >= 400) or "blocked" in title.lower() or "access denied" in title.lower():
+                self.last_access_error = f"HTTP {resp.status if resp else 'unknown'} ({title or 'Blocked'})"
+                logger.warning("Indeed connection blocked: %s", self.last_access_error)
                 return False
             return resp is not None and resp.status < 400
         except Exception as e:
+            self.last_access_error = f"{type(e).__name__}: {e}"
             logger.error("Failed to connect to Indeed: %s", e)
             await self.browser_manager.capture_diagnostic("indeed_connect_fail")
             return False
 
     async def authenticate(self, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         page = await self.browser_manager.initialize()
-        await page.goto(f"{self.base_url}/account", wait_until="domcontentloaded")
+        resp = await page.goto(f"{self.base_url}/account", wait_until="domcontentloaded")
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
             return {"authenticated": False, "requires_manual_login": True, "reason": "Cloudflare / Bot Challenge"}
 
-        content = await page.content()
-        if "sign in" not in content.lower() and "login" not in content.lower():
+        title = (await page.title() or "").lower()
+        content = (await page.content()).lower()
+        if (resp and resp.status >= 400) or "blocked" in title or "access denied" in title:
+            return {"authenticated": False, "requires_manual_login": True, "reason": f"HTTP {resp.status if resp else 'unknown'} ({title})"}
+
+        if "sign in" not in content and "login" not in content:
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
         return {"authenticated": False, "requires_manual_login": True}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
+        self.last_access_error = None
         page = await self.browser_manager.initialize()
         keywords = criteria.get("keywords") or criteria.get("title", "")
         location = criteria.get("location", "")
@@ -47,12 +60,19 @@ class IndeedConnector(JobSourceConnector):
         search_url = f"{self.base_url}/jobs?{query}"
         logger.info("Executing Indeed job search: %s", search_url)
 
-        await page.goto(search_url, wait_until="domcontentloaded")
+        resp = await page.goto(search_url, wait_until="domcontentloaded")
         await page.wait_for_timeout(2000)
 
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
             logger.warning("Indeed search blocked by Cloudflare verification.")
+            return []
+
+        title = (await page.title() or "").strip()
+        if (resp and resp.status >= 400) or "blocked" in title.lower() or "access denied" in title.lower():
+            self.last_access_error = f"HTTP {resp.status if resp else 'unknown'} ({title or 'Blocked'})"
+            logger.warning("Indeed search blocked: %s", self.last_access_error)
             return []
 
         jobs = []

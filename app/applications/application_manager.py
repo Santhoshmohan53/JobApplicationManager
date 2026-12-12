@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, List
 from sqlalchemy.orm import Session
 
-from app.database.models import Application, Job, Candidate, Resume, ApplicationAnswer, ApplicationEvent, utcnow
+from app.database.models import Application, Job, Candidate, Resume, ApplicationAnswer, ApplicationEvent, JobScore, utcnow
 from app.database.repositories import ApplicationRepository
 from app.documents.profile_manager import ProfileManager
 from app.documents.document_generator import DocumentGenerator
@@ -20,7 +20,8 @@ class ApplicationManager:
         job_id: int,
         candidate_id: int,
         custom_questions: Optional[List[str]] = None,
-        generate_cover_letter: bool = True
+        generate_cover_letter: bool = True,
+        min_score: Optional[float] = None,
     ) -> Application:
         """
         Prepare an application package:
@@ -39,10 +40,45 @@ class ApplicationManager:
         if not candidate:
             raise ValueError(f"Candidate {candidate_id} not found")
 
-        # Check duplicate application
+        # Enforce eligibility guardrail: never prepare a disqualified job
+        score_rec = db.query(JobScore).filter(
+            JobScore.job_id == job_id,
+            JobScore.candidate_id == candidate_id,
+        ).first()
+        if score_rec is not None and not score_rec.is_eligible:
+            raise ValueError(
+                f"Candidate #{candidate_id} is not eligible for job #{job_id} "
+                f"(disqualified or needs confirmation): {score_rec.score_explanation}"
+            )
+        if min_score is not None and score_rec is not None and float(score_rec.overall_score) < float(min_score):
+            raise ValueError(
+                f"Score {score_rec.overall_score:.1f} for job #{job_id} is below preparation threshold {float(min_score):.1f}"
+            )
+
+        # Check duplicate application (direct job_id, master duplicate_of_id, or same canonical_url)
         existing = ApplicationRepository.get_by_job_and_candidate(db, job_id, candidate_id)
         if existing:
             raise ValueError(f"Application already exists for job #{job_id} (Status: {existing.status})")
+
+        master_job_id = job.duplicate_of_id or job.id
+        related_job_ids = [
+            row[0]
+            for row in db.query(Job.id).filter(
+                (Job.id == master_job_id)
+                | (Job.duplicate_of_id == master_job_id)
+                | ((Job.canonical_url == job.canonical_url) if job.canonical_url else False)
+            ).all()
+        ]
+        if related_job_ids:
+            dup_app = db.query(Application).filter(
+                Application.candidate_id == candidate_id,
+                Application.job_id.in_(related_job_ids),
+            ).first()
+            if dup_app:
+                raise ValueError(
+                    f"Duplicate application prevented: candidate #{candidate_id} already has "
+                    f"Application {dup_app.id} for matching job #{dup_app.job_id} (Status: {dup_app.status})"
+                )
 
         # Select primary CV
         primary_resume = db.query(Resume).filter(
@@ -60,37 +96,57 @@ class ApplicationManager:
             "description": job.description_raw
         }
 
-        # Generate cover letter if requested
+        ai_provider = model_router.get_provider("drafting")
+
+        # Generate vacancy-specific cover letter if requested
         cover_letter_path = None
         if generate_cover_letter:
+            custom_body = None
+            if hasattr(ai_provider, "draft_cover_letter_body"):
+                try:
+                    custom_body = await ai_provider.draft_cover_letter_body(cand_profile, job_details)
+                except Exception as e:
+                    logger.warning("Vacancy-specific cover letter LLM drafting failed (%s); falling back to skill-ranked renderer.", e)
             try:
-                cover_letter_path = DocumentGenerator.generate_cover_letter(cand_profile, job_details)
+                cover_letter_path = DocumentGenerator.generate_cover_letter(
+                    cand_profile, job_details, custom_body=custom_body
+                )
             except Exception as e:
                 logger.warning("Could not generate cover letter docx: %s", e)
 
-        # Create application in QUEUED_FOR_APPROVAL state
+        # Handle questionnaire answers first so we can gate approval readiness
+        questions = custom_questions or [
+            "Why are you interested in this role?",
+            "What is your relevant experience for this role?"
+        ]
+        drafted_answers = await ai_provider.draft_application_answers(questions, cand_profile, job_details)
+
+        blocked_answers = []
+        for q_text in questions:
+            ans_text = (drafted_answers.get(q_text) or "").strip()
+            if hasattr(ai_provider, "validate_screening_answer"):
+                val = ai_provider.validate_screening_answer(q_text, ans_text, cand_profile)
+                if val["status"] in ("NEEDS_USER_INPUT", "UNSUPPORTED"):
+                    blocked_answers.append(f"{q_text} -> {val['status']}: {val['reason']}")
+            elif not ans_text or "fact-based draft" in ans_text.lower():
+                blocked_answers.append(f"{q_text} -> UNSUPPORTED: Missing or placeholder answer")
+
+        app_status = "NEEDS_USER_INPUT" if blocked_answers else "QUEUED_FOR_APPROVAL"
+
+        # Create application in QUEUED_FOR_APPROVAL (or NEEDS_USER_INPUT if blocked)
         app = Application(
             job_id=job_id,
             candidate_id=candidate_id,
             resume_id=primary_resume.id if primary_resume else None,
-            status="QUEUED_FOR_APPROVAL",
+            status=app_status,
             submission_method="MANUAL_ASSISTED",
             notes=f"Cover letter: {cover_letter_path.name if cover_letter_path else 'None'}"
         )
         db.add(app)
         db.flush()
 
-        # Handle questionnaire answers
-        questions = custom_questions or [
-            "Why are you interested in this role?",
-            "What is your relevant experience with the required tech stack?"
-        ]
-        
-        ai_provider = model_router.get_provider("drafting")
-        drafted_answers = await ai_provider.draft_application_answers(questions, cand_profile, job_details)
-
         for q_text in questions:
-            ans_text = drafted_answers.get(q_text, "Fact-based draft aligned with master profile.")
+            ans_text = (drafted_answers.get(q_text) or "NEEDS_USER_INPUT: Answer missing.").strip()
             db.add(ApplicationAnswer(
                 application_id=app.id,
                 question_text=q_text,
@@ -101,13 +157,17 @@ class ApplicationManager:
         # Event log
         event = ApplicationEvent(
             application_id=app.id,
-            event_type="PREPARED_FOR_REVIEW",
+            event_type="PREPARED_FOR_REVIEW" if app_status == "QUEUED_FOR_APPROVAL" else "BLOCKED_NEEDS_USER_INPUT",
             old_status="DRAFT",
-            new_status="QUEUED_FOR_APPROVAL",
-            details="Prepared complete application package; awaiting mandatory user approval."
+            new_status=app_status,
+            details=(
+                "Prepared complete application package; awaiting mandatory user approval."
+                if app_status == "QUEUED_FOR_APPROVAL"
+                else f"Approval blocked due to screening answer validation: {'; '.join(blocked_answers)}"
+            )
         )
         db.add(event)
         db.commit()
         db.refresh(app)
-        logger.info("Application %s successfully prepared and placed in QUEUED_FOR_APPROVAL", app.id)
+        logger.info("Application %s successfully prepared and placed in %s", app.id, app_status)
         return app

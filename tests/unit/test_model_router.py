@@ -1,38 +1,37 @@
 """
-Unit tests for Dual-Tier AI Model Router.
-Verifies task routing between Primary Reasoner (qwen3.5:4b) and Fast Extractor (minicpm-v4.6).
+Unit tests for AI Model Router.
+Verifies bare-metal llama.cpp (:8089) routing and optional Ollama fallback routing.
 """
 import pytest
 from app.ai.model_router import ModelRouter
+from app.config import settings
 
-def test_model_router_tier_routing():
+
+def test_model_router_llamacpp_routing(monkeypatch):
+    monkeypatch.setattr(settings, "AI_PROVIDER", "llamacpp")
     router = ModelRouter()
-    
-    # Test primary reasoning tasks
-    reasoning_provider = router.get_provider("reasoning")
-    assert reasoning_provider.model == "qwen3.5:4b"
 
-    matching_provider = router.get_provider("matching")
-    assert matching_provider.model == "qwen3.5:4b"
+    assert router.get_provider("reasoning").model == settings.LLAMACPP_MODEL
+    assert router.get_provider("matching").model == settings.LLAMACPP_MODEL
+    assert router.get_provider("drafting").model == settings.LLAMACPP_MODEL
+    assert router.get_provider(None).model == settings.LLAMACPP_MODEL
+    assert router.get_provider("extraction").model == settings.LLAMACPP_MODEL
+    assert router.get_provider("bulk").model == settings.LLAMACPP_MODEL
 
-    drafting_provider = router.get_provider("drafting")
-    assert drafting_provider.model == "qwen3.5:4b"
 
-    default_provider = router.get_provider(None)
-    assert default_provider.model == "qwen3.5:4b"
+def test_model_router_ollama_fallback_routing(monkeypatch):
+    monkeypatch.setattr(settings, "AI_PROVIDER", "ollama")
+    router = ModelRouter()
 
-    # Test high-throughput extraction tasks
-    extraction_provider = router.get_provider("extraction")
-    assert extraction_provider.model == "openbmb/minicpm-v4.6:latest"
+    assert router.get_provider("reasoning").model == settings.OLLAMA_MODEL
+    assert router.get_provider("extraction").model == settings.OLLAMA_FAST_MODEL
 
-    bulk_provider = router.get_provider("bulk")
-    assert bulk_provider.model == "openbmb/minicpm-v4.6:latest"
 
 @pytest.mark.asyncio
 async def test_model_router_status_reporting():
     router = ModelRouter()
     status = await router.get_routing_status()
     assert "tier1_primary_reasoner" in status
-    assert status["tier1_primary_reasoner"]["model"] == "qwen3.5:4b"
     assert "tier2_fast_extractor" in status
-    assert status["tier2_fast_extractor"]["model"] == "openbmb/minicpm-v4.6:latest"
+    assert status["tier1_primary_reasoner"]["model"] == router.primary_model_name
+    assert status["tier2_fast_extractor"]["model"] == router.fast_model_name

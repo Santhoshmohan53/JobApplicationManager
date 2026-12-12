@@ -198,13 +198,13 @@ async def test_full_12_step_end_to_end_demonstration(tmp_path):
         assert approved_app.status == "APPROVED"
 
         # Step 10: Verify application workflow records correct state (manual submission handoff)
-        submitted_app = SubmissionManager.submit_application(
+        submitted_app = await SubmissionManager.submit_application(
             db=db,
             application_id=approved_app.id,
             submission_method="MANUAL_ASSISTED"
         )
-        assert submitted_app.status == "SUBMITTED"
-        assert submitted_app.applied_at is not None
+        assert submitted_app.status == "REQUIRES_MANUAL_APPLY"
+        assert submitted_app.applied_at is None
 
         # Step 11: Restart the application (simulate clean restart & state reconciliation)
         db.close()
@@ -217,7 +217,7 @@ async def test_full_12_step_end_to_end_demonstration(tmp_path):
         db_fresh = SessionLocal()
         reloaded_app = db_fresh.query(Application).filter(Application.id == submitted_app.id).first()
         assert reloaded_app is not None
-        assert reloaded_app.status == "SUBMITTED"
+        assert reloaded_app.status == "REQUIRES_MANUAL_APPLY"
         assert reloaded_app.job.title == "Senior Python Engineer"
         assert len(reloaded_app.approvals) == 1
         assert reloaded_app.approvals[0].decision == "APPROVED"

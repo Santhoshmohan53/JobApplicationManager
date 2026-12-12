@@ -27,13 +27,15 @@ class NaukriGulfConnector(JobSourceConnector):
 
     async def authenticate(self, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         page = await self.browser_manager.initialize()
-        await page.goto(f"{self.base_url}/candidate/profile", wait_until="domcontentloaded")
+        await page.goto(self.base_url, wait_until="domcontentloaded", timeout=15000)
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
             return {"authenticated": False, "requires_manual_login": True, "reason": "Bot challenge"}
 
-        content = await page.content()
-        if "login" not in content.lower() and "sign in" not in content.lower():
+        cookies = await self.browser_manager.context.cookies([self.base_url])
+        logged_in_cookie = next((c for c in cookies if c.get("name") == "isJsLoggedIn" and c.get("value") in ("1", "true", "True")), None)
+        content = (await page.content()).lower()
+        if logged_in_cookie or ("logout" in content or "my profile" in content):
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
         return {"authenticated": False, "requires_manual_login": True}
