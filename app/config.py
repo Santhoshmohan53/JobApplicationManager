@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     LOG_BACKUP_COUNT: int = 5
 
     # AI Provider Settings (Dual-Tier Architecture)
-    AI_PROVIDER: str = "ollama"
+    AI_PROVIDER: str = "llamacpp"
     OLLAMA_BASE_URL: str = "http://127.0.0.1:11434"
     OLLAMA_MODEL: str = "qwen3.5:4b"
     OLLAMA_FAST_MODEL: str = "openbmb/minicpm-v4.6:latest"
@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     BROWSER_HEADLESS: bool = True
     BROWSER_TIMEOUT_MS: int = 30000
     BROWSER_MAX_RETRIES: int = 2
+    MAX_SUBMISSIONS_PER_CYCLE: int = 5
+    SUBMISSION_DELAY_MIN_SEC: float = 8.0
+    SUBMISSION_DELAY_MAX_SEC: float = 15.0
+    SUBMISSION_PROOF_DIR: Path = BASE_DIR / "logs" / "submissions"
+    SUBMISSION_STOP_BEFORE_SUBMIT: bool = False
 
     # Windows Credential Manager
     CREDENTIAL_SERVICE_NAME: str = "JobApplicationManager"
@@ -51,6 +56,12 @@ class Settings(BaseSettings):
     # Scheduler
     SCHEDULER_ENABLED: bool = False
     SEARCH_SCHEDULE_CRON: str = "0 */6 * * *"
+
+    # LangGraph Continuous Agent
+    LANGGRAPH_PORT: int = 2025
+    AGENT_POLL_INTERVAL_SECONDS: int = 300
+    AGENT_MIN_SCORE: float = 70.0
+    AGENT_SOURCES: str = "linkedin,indeed,naukri_gulf,foundit"
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
@@ -67,6 +78,7 @@ class Settings(BaseSettings):
             self.BACKUP_DIR,
             self.BROWSER_PROFILES_DIR,
             self.LOG_DIR,
+            self.SUBMISSION_PROOF_DIR,
             (BASE_DIR / "data" / "database"),
         ]:
             path.mkdir(parents=True, exist_ok=True)

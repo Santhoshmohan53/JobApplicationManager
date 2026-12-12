@@ -122,8 +122,8 @@ async function loadApplications(statusFilter = "") {
     tbody.innerHTML = apps.map(a => {
       let badgeClass = "badge-info";
       if (a.status === "APPROVED") badgeClass = "badge-success";
-      else if (a.status === "QUEUED_FOR_APPROVAL") badgeClass = "badge-warning";
-      else if (a.status === "REQUIRES_VERIFICATION" || a.status === "REJECTED") badgeClass = "badge-danger";
+      else if (a.status === "QUEUED_FOR_APPROVAL" || a.status === "REQUIRES_MANUAL_APPLY") badgeClass = "badge-warning";
+      else if (a.status === "REQUIRES_VERIFICATION" || a.status === "REQUIRES_LOGIN" || a.status === "REJECTED") badgeClass = "badge-danger";
 
       return `
         <tr>
@@ -133,15 +133,32 @@ async function loadApplications(statusFilter = "") {
           <td><span class="badge ${badgeClass}">${a.status}</span></td>
           <td>${a.score !== null ? a.score : 'N/A'}</td>
           <td>${a.submission_method}</td>
-          <td style="display: flex; gap: 0.4rem;">
+          <td style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
             <button class="btn btn-secondary" onclick="openAppModal('${a.id}')">Inspect</button>
-            ${a.status === "APPROVED" ? `<button class="btn btn-success" onclick="submitApp('${a.id}')">Submit</button>` : ''}
+            ${a.job_url ? `<a class="btn btn-secondary" href="${escapeHtml(a.job_url)}" target="_blank" rel="noopener">Open &amp; Co-pilot</a>` : ''}
+            ${(a.status === "APPROVED" || a.status === "REQUIRES_LOGIN") ? `<button class="btn btn-success" onclick="submitApp('${a.id}')">Auto-Submit</button>` : ''}
+            ${(a.status === "REQUIRES_MANUAL_APPLY" || a.status === "REQUIRES_VERIFICATION" || a.status === "APPROVED") ? `<button class="btn btn-primary" onclick="markCopilotApplied('${a.id}')">Mark Applied</button>` : ''}
           </td>
         </tr>
       `;
     }).join("");
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="7" style="color: var(--danger);">Failed loading applications: ${err}</td></tr>`;
+  }
+}
+
+async function markCopilotApplied(appId) {
+  try {
+    const res = await fetch(`/api/applications/${appId}/mark-applied`, { method: "POST" });
+    const data = await res.json();
+    if (res.ok) {
+      loadApplications();
+      loadOverview();
+    } else {
+      alert(`Error: ${data.detail || "Could not mark applied"}`);
+    }
+  } catch (err) {
+    alert(`Request error: ${err}`);
   }
 }
 
@@ -284,9 +301,9 @@ async function rejectCurrentApp() {
 }
 
 async function submitApp(appId) {
-  if (!confirm("Are you sure you want to execute submission handoff for this approved application?")) return;
+  if (!confirm("Execute automated browser submission for this approved application?")) return;
   try {
-    const res = await fetch(`/api/applications/${appId}/submit?method=MANUAL_ASSISTED`, { method: "POST" });
+    const res = await fetch(`/api/applications/${appId}/submit?method=AUTOMATED`, { method: "POST" });
     const data = await res.json();
     if (res.ok) {
       alert(`Submission completed! Status: ${data.new_status}\nDetails: ${data.result}`);

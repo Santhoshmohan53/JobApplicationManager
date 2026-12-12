@@ -40,6 +40,32 @@ class JobSourceConnector(ABC):
         """Verify if stored session is still valid and active."""
         pass
 
+    async def submit_application(
+        self,
+        application_id: str,
+        job_url: str,
+        job_title: str,
+        company: str,
+        candidate: Dict[str, Any],
+        resume_path: Optional[str] = None,
+        cover_letter: Optional[str] = None,
+        drafted_answers: Optional[List[Dict[str, str]]] = None,
+    ):
+        """Execute automated browser submission using this connector's persistent profile."""
+        from app.browser.applicator import PlatformApplicator
+
+        applicator = PlatformApplicator(source_code=self.source_code)
+        return await applicator.submit(
+            application_id=application_id,
+            job_url=job_url,
+            job_title=job_title,
+            company=company,
+            candidate=candidate,
+            resume_path=resume_path,
+            cover_letter=cover_letter,
+            drafted_answers=drafted_answers,
+        )
+
     async def close(self):
         """Release browser resources."""
         await self.browser_manager.close()

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 from app.database.database import get_db
-from app.database.models import Application, ApplicationAnswer, ApplicationEvent, FollowUp, Job, JobScore
+from app.database.models import Application, ApplicationAnswer, ApplicationEvent, FollowUp, Job, JobScore, utcnow
 from app.applications.application_manager import ApplicationManager
 from app.applications.approval_manager import ApprovalManager
 from app.applications.submission_manager import SubmissionManager
@@ -37,6 +37,8 @@ def list_applications(status: Optional[str] = None, limit: int = 50, offset: int
             "job_id": a.job_id,
             "job_title": a.job.title if a.job else "Unknown",
             "company": a.job.company if a.job else "Unknown",
+            "job_url": a.job.job_url if a.job else None,
+            "source": a.job.source.code if (a.job and a.job.source) else None,
             "candidate_name": a.candidate.name if a.candidate else "Unknown",
             "status": a.status,
             "score": score_rec.overall_score if score_rec else None,
@@ -140,10 +142,10 @@ def reject_application(application_id: str, comments: str = "", db: Session = De
         raise HTTPException(status_code=400, detail=str(e))
 
 @router.post("/{application_id}/submit")
-def submit_application(application_id: str, method: str = "MANUAL_ASSISTED", db: Session = Depends(get_db)):
+async def submit_application(application_id: str, method: str = "AUTOMATED", db: Session = Depends(get_db)):
     """Submit application (guardrail checks approval before executing)."""
     try:
-        app = SubmissionManager.submit_application(db, application_id, submission_method=method)
+        app = await SubmissionManager.submit_application(db, application_id, submission_method=method)
         return {"status": "success", "application_id": app.id, "new_status": app.status, "result": app.submission_result}
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
@@ -158,6 +160,24 @@ def transition_status(application_id: str, new_status: str, details: str = "", d
         return {"status": "success", "application_id": app.id, "status": app.status}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+@router.post("/{application_id}/mark-applied")
+def mark_applied_copilot(application_id: str, method: str = "COPILOT_EXTENSION", db: Session = Depends(get_db)):
+    """Record an external/Co-pilot Chrome extension submission in the tracker."""
+    app = db.query(Application).filter(Application.id == application_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found")
+    app.status = "SUBMITTED"
+    app.submission_method = method
+    app.applied_at = utcnow()
+    app.submission_result = f"Submitted via {method}"
+    db.add(ApplicationEvent(
+        application_id=app.id,
+        event_type="SUBMITTED",
+        details=f"Marked submitted via {method}",
+    ))
+    db.commit()
+    return {"status": "success", "application_id": app.id, "new_status": app.status, "submission_method": app.submission_method}
 
 @router.get("/export/excel")
 def export_excel(db: Session = Depends(get_db)):

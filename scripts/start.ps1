@@ -22,11 +22,13 @@ if (Test-Path "$ProjectDir\.env") {
 
 Write-Host "=== Starting Job Application Manager on http://127.0.0.1:$Port ===" -ForegroundColor Cyan
 
-# Start Uvicorn process completely independent via WMI Win32_Process
+# Start Uvicorn completely independent and hidden via WMI Win32_Process (ShowWindow = 0)
+$Startup = New-CimInstance -ClassName Win32_ProcessStartup -Property @{ ShowWindow = [uint16]0 } -ClientOnly
 $CommandLine = "`"$VenvPython`" -m uvicorn app.main:app --host 127.0.0.1 --port $Port"
 $Result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
     CommandLine = $CommandLine
     CurrentDirectory = $ProjectDir
+    ProcessStartupInformation = $Startup
 }
 
 if ($Result.ReturnValue -ne 0) {
@@ -37,5 +39,5 @@ $ProcessId = $Result.ProcessId
 Start-Sleep -Seconds 2
 
 Set-Content -Path "$ProjectDir\data\server.pid" -Value $ProcessId
-Write-Host "[+] Job Application Manager running with PID $ProcessId" -ForegroundColor Green
+Write-Host "[+] Job Application Manager running headless in background (PID $ProcessId)" -ForegroundColor Green
 Write-Host "[+] URL: http://127.0.0.1:$Port" -ForegroundColor Green

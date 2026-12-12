@@ -9,6 +9,13 @@ logs/*.log.*
 data/database/*.db
 data/database/*.db-journal
 data/database/*.db-wal
+data/database/*.db-shm
+data/database/*.bak
+*.db
+*.pid
+.langgraph_api/
+logs/diagnostics/
+logs/submissions/
 data/cvs/*
 !data/cvs/.gitkeep
 data/generated/*

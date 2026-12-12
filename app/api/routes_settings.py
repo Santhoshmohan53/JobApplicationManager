@@ -114,3 +114,49 @@ def get_system_events(limit: int = 50, db: Session = Depends(get_db)):
         }
         for e in events
     ]
+
+
+@router.get("/sessions")
+def list_platform_sessions(db: Session = Depends(get_db)):
+    """List persistent browser session status for all configured job platforms."""
+    sources = db.query(JobSource).all()
+    sessions_by_source = {
+        s.source_id: s
+        for s in db.query(BrowserSession)
+        .order_by(BrowserSession.is_logged_in.asc(), BrowserSession.last_active_at.asc())
+        .all()
+    }
+    result = []
+    for src in sources:
+        sess = sessions_by_source.get(src.id)
+        result.append({
+            "source_code": src.code,
+            "source_name": src.name,
+            "is_active": src.is_active,
+            "is_logged_in": bool(sess.is_logged_in) if sess else False,
+            "status": sess.status if sess else "NOT_INITIALIZED",
+            "last_active_at": sess.last_active_at if sess else None,
+        })
+    return result
+
+
+@router.post("/sessions/{source_code}/login")
+def launch_platform_login(source_code: str):
+    """Launch an interactive Chromium login window for one-time platform sign-in."""
+    import subprocess
+    import sys
+
+    supported = {"linkedin", "indeed", "naukri_gulf", "foundit"}
+    if source_code not in supported:
+        raise HTTPException(status_code=400, detail=f"Unsupported source '{source_code}'")
+
+    script_path = Path(__file__).resolve().parent.parent.parent / "scripts" / "login_platform.py"
+    subprocess.Popen(
+        [sys.executable, str(script_path), "--source", source_code],
+        cwd=str(script_path.parent.parent),
+    )
+    return {
+        "status": "launched",
+        "source_code": source_code,
+        "message": f"Opened visible login window for {source_code}. Sign in and press Enter in the helper prompt to save cookies.",
+    }
