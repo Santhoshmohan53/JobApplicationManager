@@ -4,13 +4,19 @@ Combines deterministic Playwright workflows (LinkedIn Easy Apply) with
 browser-use + local llama.cpp (:8089) for Indeed, Naukri Gulf, Foundit,
 and complex screening modals.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import asyncio
 import json
 
-from app.browser.browser_manager import BrowserManager
+from app.browser.browser_manager import (
+    BrowserManager,
+    ProfileLease,
+    is_platform_in_cooldown,
+    resolve_profile_dir,
+)
 from app.browser.qa_engine import ScreeningQAEngine, human_pause
 from app.config import settings
 from app.core.logging_config import logger
@@ -19,11 +25,59 @@ from app.core.logging_config import logger
 @dataclass
 class SubmissionOutcome:
     """Structured result of an automated browser submission attempt."""
-    status: str  # SUBMITTED, REQUIRES_MANUAL_APPLY, REQUIRES_LOGIN, REQUIRES_VERIFICATION, EXPIRED
-    method: str  # AUTOMATED_EASY_APPLY, AUTOMATED_BROWSER_USE, MANUAL_HANDOFF
+    status: str  # SUBMITTED, REQUIRES_MANUAL_APPLY, REQUIRES_LOGIN, REQUIRES_VERIFICATION, PLATFORM_REFUSAL, EXPIRED
+    method: str  # AUTOMATED_EASY_APPLY, AUTOMATED_BROWSER_USE, AUTOMATED_PAUSED, MANUAL_HANDOFF
     message: str
     proof_screenshot: Optional[str] = None
     external_url: Optional[str] = None
+
+
+@dataclass
+class PausedSubmissionSession:
+    """Live browser context preserved during a CAPTCHA/human-verification pause."""
+    application_id: str
+    source_code: str
+    job_url: str
+    job_title: str
+    company: str
+    candidate: Dict[str, Any]
+    resume_path: Optional[str]
+    cover_letter: Optional[str]
+    drafted_answers: Optional[List[Dict[str, str]]]
+    bm: BrowserManager
+    indicators: List[str] = field(default_factory=list)
+    screenshot: Optional[str] = None
+    paused_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+
+PAUSED_INTERVENTIONS: Dict[str, PausedSubmissionSession] = {}
+
+
+def get_paused_submission_info(application_id: str) -> Optional[Dict[str, Any]]:
+    """Return metadata for a preserved CAPTCHA-paused submission if still open."""
+    session = PAUSED_INTERVENTIONS.get(application_id)
+    if not session:
+        return None
+    if not session.bm.page or session.bm.page.is_closed():
+        PAUSED_INTERVENTIONS.pop(application_id, None)
+        return None
+    return {
+        "application_id": session.application_id,
+        "source_code": session.source_code,
+        "job_url": session.job_url,
+        "indicators": session.indicators,
+        "screenshot": session.screenshot,
+        "paused_at": session.paused_at,
+    }
+
+
+async def cancel_paused_submission(application_id: str) -> bool:
+    """Close and discard a preserved CAPTCHA-paused browser session."""
+    session = PAUSED_INTERVENTIONS.pop(application_id, None)
+    if not session:
+        return False
+    await session.bm.close()
+    return True
 
 
 class PlatformApplicator:
@@ -72,70 +126,81 @@ class PlatformApplicator:
                 external_url=job_url,
             )
 
+        cooldown = is_platform_in_cooldown(self.source_code)
+        if cooldown:
+            return SubmissionOutcome(
+                status="PLATFORM_REFUSAL",
+                method="AUTOMATED",
+                message=f"Platform refusal cooldown active ({cooldown['remaining_seconds']}s left): {cooldown['reason']}",
+                external_url=job_url,
+            )
+
+        # Close any stale paused session for this application before starting a fresh run
+        if application_id in PAUSED_INTERVENTIONS:
+            await cancel_paused_submission(application_id)
+
         bm = BrowserManager(profile_name=self.source_code)
         use_browser_use_fallback = False
+        preserve_browser_on_exit = False
         try:
             page = await bm.initialize()
-            await page.goto(job_url, wait_until="domcontentloaded", timeout=settings.BROWSER_TIMEOUT_MS)
+            resp = await page.goto(job_url, wait_until="domcontentloaded", timeout=settings.BROWSER_TIMEOUT_MS)
             try:
                 await page.locator("body").wait_for(state="visible", timeout=5000)
             except Exception:
                 pass
 
+            refusal = await bm.check_for_platform_refusal(response_status=resp.status if resp else None)
+            if refusal.get("refused"):
+                return SubmissionOutcome(
+                    status="PLATFORM_REFUSAL",
+                    method="AUTOMATED",
+                    message=refusal["reason"],
+                    proof_screenshot=refusal.get("screenshot"),
+                    external_url=job_url,
+                )
+
             challenge = await bm.check_for_captcha_or_challenge()
             if challenge.get("challenge_detected"):
                 shot = await bm.capture_diagnostic("submit_challenge")
+                shot_str = str(shot) if shot else challenge.get("screenshot")
+                PAUSED_INTERVENTIONS[application_id] = PausedSubmissionSession(
+                    application_id=application_id,
+                    source_code=self.source_code,
+                    job_url=job_url,
+                    job_title=job_title,
+                    company=company,
+                    candidate=candidate,
+                    resume_path=resume_path,
+                    cover_letter=cover_letter,
+                    drafted_answers=drafted_answers,
+                    bm=bm,
+                    indicators=list(challenge.get("indicators") or []),
+                    screenshot=shot_str,
+                )
+                preserve_browser_on_exit = True
                 return SubmissionOutcome(
                     status="REQUIRES_VERIFICATION",
-                    method="AUTOMATED",
-                    message=f"Platform presented verification challenge ({challenge.get('indicators')}). Complete login/verification once via Login helper.",
-                    proof_screenshot=str(shot) if shot else None,
+                    method="AUTOMATED_PAUSED",
+                    message=(
+                        f"Platform presented verification challenge ({challenge.get('indicators')}). "
+                        f"Browser session preserved for human intervention; solve challenge and call resume for '{application_id}'."
+                    ),
+                    proof_screenshot=shot_str,
+                    external_url=job_url,
                 )
 
-            if self._looks_like_login_page(page.url):
-                return SubmissionOutcome(
-                    status="REQUIRES_LOGIN",
-                    method="AUTOMATED",
-                    message=f"Session for '{self.source_code}' is not logged in. Run interactive login for {self.source_code}.",
-                )
-
-            qa = ScreeningQAEngine(
+            outcome, use_browser_use_fallback = await self._execute_on_open_page(
+                page=page,
+                bm=bm,
+                application_id=application_id,
                 candidate=candidate,
-                drafted_answers=drafted_answers,
+                resume_path=resume_path,
                 cover_letter=cover_letter,
+                drafted_answers=drafted_answers,
             )
-
-            if self.source_code == "linkedin":
-                outcome = await self._submit_linkedin_easy_apply(
-                    page=page,
-                    bm=bm,
-                    application_id=application_id,
-                    qa=qa,
-                    resume_path=resume_path,
-                )
-                if outcome is not None:
-                    return outcome
-                use_browser_use_fallback = True
-            elif self.source_code == "naukri_gulf":
-                outcome = await self._submit_naukri_gulf(
-                    page=page,
-                    bm=bm,
-                    application_id=application_id,
-                    qa=qa,
-                    resume_path=resume_path,
-                )
+            if outcome is not None:
                 return outcome
-            else:
-                outcome = await self._submit_generic_platform(
-                    page=page,
-                    bm=bm,
-                    application_id=application_id,
-                    qa=qa,
-                    resume_path=resume_path,
-                )
-                if outcome is not None:
-                    return outcome
-                use_browser_use_fallback = True
         except Exception as exc:
             logger.warning("Playwright pre-check failed for %s (%s): %s", self.source_code, application_id, exc)
             shot = await bm.capture_diagnostic("submit_error")
@@ -146,8 +211,9 @@ class PlatformApplicator:
                 proof_screenshot=str(shot) if shot else None,
             )
         finally:
-            # Close Playwright context before launching browser-use so user_data_dir is unlocked
-            await bm.close()
+            # Close Playwright context unless preserved for human CAPTCHA intervention
+            if not preserve_browser_on_exit:
+                await bm.close()
 
         if use_browser_use_fallback:
             return await self._run_browser_use_apply(
@@ -165,6 +231,156 @@ class PlatformApplicator:
             status="REQUIRES_VERIFICATION",
             method="AUTOMATED",
             message="Submission outcome could not be confirmed.",
+        )
+
+    async def _execute_on_open_page(
+        self,
+        page: Any,
+        bm: BrowserManager,
+        application_id: str,
+        candidate: Dict[str, Any],
+        resume_path: Optional[str],
+        cover_letter: Optional[str],
+        drafted_answers: Optional[List[Dict[str, str]]],
+    ) -> Tuple[Optional[SubmissionOutcome], bool]:
+        """Run login check + platform stepper on an already-navigated, challenge-free page."""
+        if self._looks_like_login_page(page.url):
+            return (
+                SubmissionOutcome(
+                    status="REQUIRES_LOGIN",
+                    method="AUTOMATED",
+                    message=f"Session for '{self.source_code}' is not logged in. Run interactive login for {self.source_code}.",
+                ),
+                False,
+            )
+
+        qa = ScreeningQAEngine(
+            candidate=candidate,
+            drafted_answers=drafted_answers,
+            cover_letter=cover_letter,
+        )
+
+        if self.source_code == "linkedin":
+            outcome = await self._submit_linkedin_easy_apply(
+                page=page,
+                bm=bm,
+                application_id=application_id,
+                qa=qa,
+                resume_path=resume_path,
+            )
+            return outcome, (outcome is None)
+        if self.source_code == "naukri_gulf":
+            outcome = await self._submit_naukri_gulf(
+                page=page,
+                bm=bm,
+                application_id=application_id,
+                qa=qa,
+                resume_path=resume_path,
+            )
+            return outcome, False
+
+        outcome = await self._submit_generic_platform(
+            page=page,
+            bm=bm,
+            application_id=application_id,
+            qa=qa,
+            resume_path=resume_path,
+        )
+        return outcome, (outcome is None)
+
+    @classmethod
+    async def resume_paused_submission(cls, application_id: str) -> SubmissionOutcome:
+        """Resume a CAPTCHA-paused submission using its preserved browser context."""
+        session = PAUSED_INTERVENTIONS.get(application_id)
+        if not session:
+            return SubmissionOutcome(
+                status="REQUIRES_VERIFICATION",
+                method="AUTOMATED_PAUSED",
+                message=f"No paused browser session found for application '{application_id}'.",
+            )
+
+        bm = session.bm
+        if not bm.page or bm.page.is_closed():
+            PAUSED_INTERVENTIONS.pop(application_id, None)
+            await bm.close()
+            return SubmissionOutcome(
+                status="REQUIRES_VERIFICATION",
+                method="AUTOMATED_PAUSED",
+                message=f"Preserved browser session for '{application_id}' was closed before resume.",
+                external_url=session.job_url,
+            )
+
+        refusal = await bm.check_for_platform_refusal()
+        if refusal.get("refused"):
+            PAUSED_INTERVENTIONS.pop(application_id, None)
+            await bm.close()
+            return SubmissionOutcome(
+                status="PLATFORM_REFUSAL",
+                method="AUTOMATED_PAUSED",
+                message=refusal["reason"],
+                proof_screenshot=refusal.get("screenshot"),
+                external_url=session.job_url,
+            )
+
+        challenge = await bm.check_for_captcha_or_challenge()
+        if challenge.get("challenge_detected"):
+            shot = await bm.capture_diagnostic("resume_challenge_still_active")
+            return SubmissionOutcome(
+                status="REQUIRES_VERIFICATION",
+                method="AUTOMATED_PAUSED",
+                message=(
+                    f"Verification challenge still active ({challenge.get('indicators')}). "
+                    f"Complete verification in the open browser and retry resume."
+                ),
+                proof_screenshot=str(shot) if shot else session.screenshot,
+                external_url=session.job_url,
+            )
+
+        PAUSED_INTERVENTIONS.pop(application_id, None)
+        applicator = cls(session.source_code)
+        use_browser_use_fallback = False
+        try:
+            outcome, use_browser_use_fallback = await applicator._execute_on_open_page(
+                page=bm.page,
+                bm=bm,
+                application_id=session.application_id,
+                candidate=session.candidate,
+                resume_path=session.resume_path,
+                cover_letter=session.cover_letter,
+                drafted_answers=session.drafted_answers,
+            )
+            if outcome is not None:
+                return outcome
+        except Exception as exc:
+            logger.warning("Resume failed for %s (%s): %s", session.source_code, application_id, exc)
+            shot = await bm.capture_diagnostic("resume_error")
+            return SubmissionOutcome(
+                status="REQUIRES_VERIFICATION",
+                method="AUTOMATED_PAUSED",
+                message=f"Browser error during resumed submission: {exc}",
+                proof_screenshot=str(shot) if shot else None,
+                external_url=session.job_url,
+            )
+        finally:
+            await bm.close()
+
+        if use_browser_use_fallback:
+            return await applicator._run_browser_use_apply(
+                application_id=session.application_id,
+                job_url=session.job_url,
+                job_title=session.job_title,
+                company=session.company,
+                candidate=session.candidate,
+                resume_path=session.resume_path,
+                cover_letter=session.cover_letter,
+                drafted_answers=session.drafted_answers,
+            )
+
+        return SubmissionOutcome(
+            status="REQUIRES_VERIFICATION",
+            method="AUTOMATED_PAUSED",
+            message="Resumed submission outcome could not be confirmed.",
+            external_url=session.job_url,
         )
 
     def _looks_like_login_page(self, url: str) -> bool:
@@ -614,9 +830,12 @@ class PlatformApplicator:
                 message=f"browser-use import failed: {exc}",
             )
 
-        profile_dir = settings.BROWSER_PROFILES_DIR / self.source_code
+        profile_dir = resolve_profile_dir(self.source_code)
         profile_dir.mkdir(parents=True, exist_ok=True)
         resolved_cv = str(Path(resume_path).resolve()) if resume_path and Path(resume_path).exists() else ""
+
+        lease = ProfileLease(self.source_code, profile_dir=profile_dir)
+        await lease.acquire()
 
         llm = ChatOpenAI(
             model=settings.LLAMACPP_MODEL,
@@ -630,6 +849,7 @@ class PlatformApplicator:
             executable_path=str(chrome_exe) if chrome_exe.exists() else None,
             headless=settings.BROWSER_HEADLESS,
             user_data_dir=str(profile_dir),
+            captcha_solver=False,
         )
 
         profile_json = json.dumps({
@@ -637,9 +857,13 @@ class PlatformApplicator:
             "email": candidate.get("email"),
             "phone": candidate.get("phone"),
             "location": candidate.get("location"),
-            "notice_period": candidate.get("notice_period") or "Available / Per UAE standard",
-            "salary_expectations": candidate.get("salary_expectations") or "Negotiable",
-            "work_authorization": candidate.get("work_authorization") or "Authorized to work in UAE",
+            "notice_period": candidate.get("notice_period"),
+            "salary_expectations": candidate.get("salary_expectations"),
+            "last_drawn_salary": candidate.get("last_drawn_salary"),
+            "work_authorization": candidate.get("work_authorization"),
+            "requires_sponsorship": candidate.get("requires_sponsorship"),
+            "visa_status": candidate.get("visa_status"),
+            "experience_years": candidate.get("experience_years"),
             "cv_file_path": resolved_cv,
             "drafted_answers": drafted_answers or [],
         }, ensure_ascii=False)
@@ -670,7 +894,10 @@ class PlatformApplicator:
                 browser=browser,
                 available_file_paths=[resolved_cv] if resolved_cv else None,
             )
-            history = await asyncio.wait_for(agent.run(max_steps=12), timeout=180.0)
+            history = await asyncio.wait_for(
+                agent.run(max_steps=int(settings.BROWSER_USE_MAX_STEPS)),
+                timeout=float(settings.BROWSER_USE_TIMEOUT_SECONDS),
+            )
             final_text = str(history.final_result() if hasattr(history, "final_result") else history)
             low = final_text.lower()
 
@@ -716,3 +943,4 @@ class PlatformApplicator:
                 await browser.stop()
             except Exception:
                 pass
+            lease.release()

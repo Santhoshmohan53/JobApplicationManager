@@ -13,13 +13,13 @@ class FounditConnector(JobSourceConnector):
 
     async def connect(self) -> bool:
         self.last_access_error = None
+        self.last_refusal = None
+        if not self._check_cooldown_before_connect():
+            return False
         try:
             page = await self.browser_manager.initialize(headless=False)
             resp = await page.goto(self.base_url, wait_until="domcontentloaded")
-            challenge = await self.browser_manager.check_for_captcha_or_challenge()
-            if challenge["challenge_detected"]:
-                self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
-                logger.warning("Foundit presented verification challenge: %s", challenge)
+            if not await self._guard_page_access(resp.status if resp else None):
                 return False
             title = (await page.title() or "").strip()
             if (resp and resp.status >= 400) or "access denied" in title.lower():
@@ -38,17 +38,26 @@ class FounditConnector(JobSourceConnector):
         resp = await page.goto(f"{self.base_url}/seeker/profile", wait_until="domcontentloaded")
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": "Bot challenge"}
 
+        current_url = page.url or ""
+        path = (urllib.parse.urlparse(current_url).path or "").lower()
         title = (await page.title() or "").lower()
-        content = (await page.content()).lower()
+        content = (await page.content() or "").lower()
         if (resp and resp.status >= 400) or "access denied" in title or "access denied" in content:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": f"HTTP {resp.status if resp else 'unknown'} / Access Denied"}
 
-        if "login" not in content and "sign in" not in content and ("profile" in page.url.lower() or "logout" in content):
+        if any(m in path for m in ("/rio/login", "/login")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Redirected to login"}
+
+        if "login" not in content and "sign in" not in content and (path.startswith("/seeker/profile") or "logout" in content or "sign out" in content):
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
-        return {"authenticated": False, "requires_manual_login": True}
+        self.is_authenticated = False
+        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "No authenticated profile markers"}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
         self.last_access_error = None

@@ -97,6 +97,25 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
         } if score_rec else None
     }
 
+@router.post("/discover")
+async def trigger_discovery(
+    candidate_id: int,
+    keywords: str,
+    location: str = "",
+    portals: Optional[List[str]] = Query(default=None),
+    max_details_per_portal: int = 10,
+):
+    """Run unified multi-portal discovery, scoring, and preparation from the dashboard API."""
+    from app.services.discovery_service import run_multi_portal_discovery
+
+    return await run_multi_portal_discovery(
+        candidate_id=candidate_id,
+        criteria={"keywords": keywords, "location": location},
+        portals=portals,
+        max_details_per_portal=max_details_per_portal,
+    )
+
+
 @router.post("/ingest")
 async def ingest_job(job_data: dict, candidate_id: Optional[int] = None, db: Session = Depends(get_db)):
     """Ingest a new job posting, check duplicates, and score against candidate profile."""

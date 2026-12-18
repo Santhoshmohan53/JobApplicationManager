@@ -161,3 +161,19 @@ def launch_platform_login(source_code: str):
         "source_code": source_code,
         "message": f"Opened visible login window for {source_code}. Sign in and press Enter in the helper prompt to save cookies.",
     }
+
+
+@router.post("/sessions/{source_code}/verify")
+async def verify_platform_session(source_code: str, db: Session = Depends(get_db)):
+    """Verify live authentication state for a platform's persistent browser profile."""
+    from app.browser.session_manager import SessionManager
+
+    supported = {"linkedin", "indeed", "naukri_gulf", "foundit", "monster"}
+    if source_code not in supported:
+        raise HTTPException(status_code=400, detail=f"Unsupported source '{source_code}'")
+
+    try:
+        auth_result = await SessionManager.verify_and_record_live_session(db, source_code=source_code)
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"source_code": source_code, **auth_result}

@@ -66,41 +66,90 @@ class ScreeningQAEngine:
         if any(k in q for k in ("phone", "mobile", "contact number", "telephone")):
             return self.candidate.get("phone")
         if any(k in q for k in ("city", "location", "current location", "address", "reside")):
-            return self.candidate.get("location") or "Dubai, UAE"
+            return (self.candidate.get("location") or "").strip() or None
 
-        # 3. Notice period / availability
+        # 3. Notice period / availability (never guess when unset)
         if any(k in q for k in ("notice period", "how soon", "when can you start", "availability", "join")):
-            val = self.candidate.get("notice_period") or "30 days"
+            val = self.candidate.get("notice_period")
+            if not val or not str(val).strip():
+                return None
+            val_str = str(val).strip()
             if input_type == "number":
-                m = re.search(r"\d+", str(val))
-                return m.group(0) if m else "30"
-            return str(val)
+                if any(w in val_str.lower() for w in ("immediate", "asap", "now")):
+                    return "0"
+                m = re.search(r"\d+", val_str)
+                return m.group(0) if m else None
+            return val_str
 
-        # 4. Salary / compensation
-        if any(k in q for k in ("salary", "compensation", "ctc", "pay", "remuneration")):
-            val = self.candidate.get("salary_expectations") or "Negotiable"
+        # 4. Salary / compensation (distinguish last drawn / current from expected; never guess)
+        if any(k in q for k in ("current salary", "last drawn", "last salary", "present salary", "previous salary", "current ctc", "current package")):
+            val = self.candidate.get("last_drawn_salary")
+            if not val or not str(val).strip():
+                return None
             if input_type == "number":
                 m = re.search(r"\d+", str(val).replace(",", ""))
-                return m.group(0) if m else "15000"
-            return str(val)
+                return m.group(0) if m else None
+            return str(val).strip()
+        if any(k in q for k in ("salary", "compensation", "ctc", "pay", "remuneration")):
+            val = self.candidate.get("salary_expectations")
+            if not val or not str(val).strip():
+                return None
+            if input_type == "number":
+                m = re.search(r"\d+", str(val).replace(",", ""))
+                return m.group(0) if m else None
+            return str(val).strip()
 
-        # 5. Experience (years)
+        # 5. Experience (years) (never guess when unset)
         if any(k in q for k in ("years of experience", "how many years", "experience in", "total experience")):
-            years = self.candidate.get("experience_years") or self.candidate.get("years_experience") or 5
+            years = self.candidate.get("experience_years")
+            if years is None:
+                years = self.candidate.get("years_experience")
+            if years is None or not str(years).strip():
+                return None
             m = re.search(r"\d+", str(years))
-            return m.group(0) if m else "5"
+            return m.group(0) if m else None
 
-        # 6. Work authorization / sponsorship / relocation / commute
-        if any(k in q for k in ("visa sponsorship", "require sponsorship", "need sponsorship")):
-            return "No"
+        # 6. Work authorization / sponsorship / relocation / education (grounded only)
+        if any(k in q for k in ("visa sponsorship", "require sponsorship", "need sponsorship", "sponsorship")):
+            sponsorship = self.candidate.get("requires_sponsorship")
+            if isinstance(sponsorship, bool):
+                return "Yes" if sponsorship else "No"
+            if isinstance(sponsorship, str) and sponsorship.strip().lower() in ("yes", "no"):
+                return sponsorship.strip().capitalize()
+            return None
         if any(k in q for k in ("authorized to work", "legally authorized", "eligible to work", "right to work")):
+            auth = self.candidate.get("work_authorization")
+            if not auth or not str(auth).strip():
+                return None
+            auth_low = str(auth).strip().lower()
+            if any(neg in auth_low for neg in ("unverified", "unknown")):
+                return None
+            if any(neg in auth_low for neg in ("expired", "grace period", "requires employer sponsorship", "not authorized")):
+                return "No"
+            if auth_low in ("yes", "no"):
+                return auth_low.capitalize()
             return "Yes"
         if any(k in q for k in ("relocate", "willing to relocate", "commute", "comfortable commuting", "on-site", "onsite")):
-            return "Yes"
+            pref = self.candidate.get("willing_to_relocate")
+            if isinstance(pref, bool):
+                return "Yes" if pref else "No"
+            if isinstance(pref, str) and pref.strip().lower() in ("yes", "no"):
+                return pref.strip().capitalize()
+            return None
         if any(k in q for k in ("bachelor", "degree", "diploma", "high school", "education")):
-            return "Yes"
+            edu = self.candidate.get("education")
+            if isinstance(edu, list) and len(edu) > 0:
+                return "Yes"
+            if isinstance(edu, str) and edu.strip():
+                return "Yes"
+            return None
         if any(k in q for k in ("english", "proficiency")):
-            return "Fluent"
+            langs = self.candidate.get("languages")
+            if isinstance(langs, list) and any("english" in str(l).lower() for l in langs):
+                return "Fluent"
+            if isinstance(langs, str) and "english" in langs.lower():
+                return "Fluent"
+            return None
 
         # 7. Cover letter / summary
         if any(k in q for k in ("cover letter", "why do you want", "additional information", "summary")):

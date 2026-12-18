@@ -44,11 +44,20 @@ class Settings(BaseSettings):
     BROWSER_HEADLESS: bool = True
     BROWSER_TIMEOUT_MS: int = 30000
     BROWSER_MAX_RETRIES: int = 2
-    MAX_SUBMISSIONS_PER_CYCLE: int = 5
+    MAX_SUBMISSIONS_PER_CYCLE: int = 25
     SUBMISSION_DELAY_MIN_SEC: float = 8.0
     SUBMISSION_DELAY_MAX_SEC: float = 15.0
     SUBMISSION_PROOF_DIR: Path = BASE_DIR / "logs" / "submissions"
     SUBMISSION_STOP_BEFORE_SUBMIT: bool = False
+    BROWSER_USE_MAX_STEPS: int = 8
+    BROWSER_USE_TIMEOUT_SECONDS: float = 90.0
+
+    # Automated Recruiter Email Channel (credentials stored in Windows Credential Manager via keyring)
+    EMAIL_ENABLED: bool = False
+    EMAIL_SENDER: str = ""
+    EMAIL_SMTP_HOST: str = "smtp.gmail.com"
+    EMAIL_SMTP_PORT: int = 587
+    EMAIL_DAILY_LIMIT: int = 0  # 0 = unlimited in app config (provider limits still apply externally)
 
     # Windows Credential Manager
     CREDENTIAL_SERVICE_NAME: str = "JobApplicationManager"

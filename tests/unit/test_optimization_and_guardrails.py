@@ -221,6 +221,8 @@ async def test_controlled_browser_deterministic_form_fill(tmp_path):
             "email": "test@example.com",
             "phone": "+971501234567",
             "notice_period": "30 days",
+            "willing_to_relocate": True,
+            "requires_sponsorship": False,
         }
     )
 
@@ -229,10 +231,11 @@ async def test_controlled_browser_deterministic_form_fill(tmp_path):
         page = await browser.new_page()
         await page.goto(html_file.as_uri(), wait_until="domcontentloaded")
         filled = await qa.fill_container_fields(page, resume_path=str(cv_file))
-        assert filled >= 6
+        assert filled == 7
         assert await page.locator("#full_name").input_value() == "Test Engineer"
         assert await page.locator("#email").input_value() == "test@example.com"
         assert await page.locator("#phone").input_value() == "+971501234567"
         assert await page.locator("#notice").input_value() == "30"
         assert await page.locator("#relocate").input_value() == "yes"
+        assert await page.locator("input[name='visa'][value='no']").is_checked()
         await browser.close()

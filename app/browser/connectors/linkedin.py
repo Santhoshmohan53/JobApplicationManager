@@ -15,13 +15,13 @@ class LinkedInConnector(JobSourceConnector):
     async def connect(self) -> bool:
         """Navigate to LinkedIn jobs portal and verify page load."""
         self.last_access_error = None
+        self.last_refusal = None
+        if not self._check_cooldown_before_connect():
+            return False
         try:
             page = await self.browser_manager.initialize()
             resp = await page.goto(f"{self.base_url}/jobs", wait_until="domcontentloaded")
-            challenge = await self.browser_manager.check_for_captcha_or_challenge()
-            if challenge["challenge_detected"]:
-                self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
-                logger.warning("LinkedIn presented verification checkpoint: %s", challenge)
+            if not await self._guard_page_access(resp.status if resp else None):
                 return False
             if resp is not None and resp.status >= 400:
                 self.last_access_error = f"HTTP {resp.status}"
@@ -39,13 +39,46 @@ class LinkedInConnector(JobSourceConnector):
         await page.goto(f"{self.base_url}/feed", wait_until="domcontentloaded")
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": "Security Checkpoint"}
 
-        current_url = page.url
-        if "/feed" in current_url:
+        current_url = page.url or ""
+        parsed = urllib.parse.urlparse(current_url)
+        path = (parsed.path or "").lower()
+        login_paths = ("/login", "/uas/login", "/authwall", "/checkpoint", "/signup")
+        if any(path.startswith(lp) for lp in login_paths):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Redirected to login"}
+
+        # Check for authwall / login form in DOM
+        try:
+            if await page.locator("form.login__form, div.authwall-sign-in-form, input[name='session_key']").count() > 0:
+                self.is_authenticated = False
+                return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Login form visible"}
+        except Exception:
+            pass
+
+        # Verify positive authenticated signal (li_at cookie or global nav / me menu)
+        has_cookie = False
+        try:
+            if self.browser_manager.context:
+                cookies = await self.browser_manager.context.cookies([self.base_url])
+                has_cookie = any(c.get("name") == "li_at" and bool(c.get("value")) for c in cookies)
+        except Exception:
+            pass
+
+        has_nav = False
+        try:
+            has_nav = await page.locator("nav.global-nav, button.global-nav__primary-link-me-menu-trigger, img.global-nav__me-photo").count() > 0
+        except Exception:
+            pass
+
+        if path.startswith("/feed") and (has_cookie or has_nav):
             self.is_authenticated = True
-            return {"authenticated": True, "user": "Session active"}
-        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url}
+            return {"authenticated": True, "user": "Session active", "verified_by": "cookie" if has_cookie else "dom_nav"}
+
+        self.is_authenticated = False
+        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Missing authenticated session signal"}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Search job postings matching criteria via LinkedIn public/logged-in search."""

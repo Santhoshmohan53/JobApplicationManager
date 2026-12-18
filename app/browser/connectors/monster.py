@@ -14,13 +14,13 @@ class MonsterConnector(JobSourceConnector):
 
     async def connect(self) -> bool:
         self.last_access_error = None
+        self.last_refusal = None
+        if not self._check_cooldown_before_connect():
+            return False
         try:
             page = await self.browser_manager.initialize()
             resp = await page.goto(self.base_url, wait_until="domcontentloaded")
-            challenge = await self.browser_manager.check_for_captcha_or_challenge()
-            if challenge["challenge_detected"]:
-                self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
-                logger.warning("Monster presented verification challenge: %s", challenge)
+            if not await self._guard_page_access(resp.status if resp else None):
                 return False
             title = (await page.title() or "").strip()
             status = resp.status if resp else None
@@ -40,20 +40,34 @@ class MonsterConnector(JobSourceConnector):
         resp = await page.goto(f"{self.base_url}/profile", wait_until="domcontentloaded")
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.is_authenticated = False
             self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
             return {"authenticated": False, "requires_manual_login": True, "reason": self.last_access_error}
 
+        current_url = page.url or ""
+        path = (urllib.parse.urlparse(current_url).path or "").lower()
         title = (await page.title() or "").strip()
         status = resp.status if resp else None
         if (status is not None and status >= 400) or "access denied" in title.lower() or "blocked" in title.lower():
+            self.is_authenticated = False
             self.last_access_error = f"HTTP {status or 'unknown'} ({title or 'Blocked'})"
             return {"authenticated": False, "requires_manual_login": True, "reason": self.last_access_error}
 
-        content = (await page.content()).lower()
-        if "sign in" not in content and "log in" not in content and "login" not in page.url.lower():
+        if any(m in path for m in ("/login", "/signin", "/auth")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Redirected to login"}
+
+        content = (await page.content() or "").lower()
+        if any(m in content for m in ("sign in", "log in")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Login prompt visible"}
+
+        positive_markers = ("sign out", "log out", "logout", "my profile", "account settings")
+        if any(m in content for m in positive_markers):
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
-        return {"authenticated": False, "requires_manual_login": True, "reason": "Not signed in"}
+        self.is_authenticated = False
+        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "No authenticated account markers"}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
         self.last_access_error = None

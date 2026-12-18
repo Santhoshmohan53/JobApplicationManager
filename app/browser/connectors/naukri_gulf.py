@@ -12,12 +12,14 @@ class NaukriGulfConnector(JobSourceConnector):
         super().__init__(source_code="naukri_gulf", base_url="https://www.naukrigulf.com")
 
     async def connect(self) -> bool:
+        self.last_access_error = None
+        self.last_refusal = None
+        if not self._check_cooldown_before_connect():
+            return False
         try:
             page = await self.browser_manager.initialize()
             resp = await page.goto(self.base_url, wait_until="domcontentloaded")
-            challenge = await self.browser_manager.check_for_captcha_or_challenge()
-            if challenge["challenge_detected"]:
-                logger.warning("Naukri Gulf presented verification challenge: %s", challenge)
+            if not await self._guard_page_access(resp.status if resp else None):
                 return False
             return resp is not None and resp.status < 400
         except Exception as e:
@@ -27,18 +29,32 @@ class NaukriGulfConnector(JobSourceConnector):
 
     async def authenticate(self, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         page = await self.browser_manager.initialize()
-        await page.goto(self.base_url, wait_until="domcontentloaded", timeout=15000)
+        await page.goto(self.base_url, wait_until="domcontentloaded", timeout=30000)
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": "Bot challenge"}
 
-        cookies = await self.browser_manager.context.cookies([self.base_url])
-        logged_in_cookie = next((c for c in cookies if c.get("name") == "isJsLoggedIn" and c.get("value") in ("1", "true", "True")), None)
-        content = (await page.content()).lower()
-        if logged_in_cookie or ("logout" in content or "my profile" in content):
+        current_url = page.url or ""
+        path = (urllib.parse.urlparse(current_url).path or "").lower()
+        if any(m in path for m in ("/jobseeker/login", "/login")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Redirected to login"}
+
+        logged_in_cookie = None
+        try:
+            if self.browser_manager.context:
+                cookies = await self.browser_manager.context.cookies([self.base_url])
+                logged_in_cookie = next((c for c in cookies if c.get("name") == "isJsLoggedIn" and c.get("value") in ("1", "true", "True")), None)
+        except Exception:
+            pass
+
+        content = (await page.content() or "").lower()
+        if logged_in_cookie or "logout" in content or "sign out" in content or "/mnjuser/" in path:
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
-        return {"authenticated": False, "requires_manual_login": True}
+        self.is_authenticated = False
+        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Missing logged-in cookie or logout marker"}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
         page = await self.browser_manager.initialize()

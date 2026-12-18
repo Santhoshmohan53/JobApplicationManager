@@ -18,6 +18,7 @@ from app.agent.state import JobAgentState
 from app.ai.llamacpp_provider import LlamaCppProvider
 from app.applications.approval_manager import ApprovalManager
 from app.applications.submission_manager import SubmissionManager
+from app.browser.browser_manager import is_platform_in_cooldown
 from app.browser.connectors.base import JobSourceConnector
 from app.browser.connectors.foundit import FounditConnector
 from app.browser.connectors.indeed import IndeedConnector
@@ -153,51 +154,15 @@ async def discover_jobs(state: JobAgentState) -> Dict[str, Any]:
         logger.info("No search keywords configured; skipping live connector scraping this cycle.")
         return {"discovered_jobs": [], "errors": errors}
 
-    for source_code in sources:
-        connector_cls = CONNECTOR_REGISTRY.get(source_code)
-        if not connector_cls:
-            errors.append(f"Unknown job source connector: {source_code}")
-            continue
+    from app.services.discovery_service import collect_portal_listings
 
-        connector = connector_cls()
-        try:
-            connected = await connector.connect()
-            if not connected:
-                reason = connector.last_access_error or "connector unreachable or blocked"
-                errors.append(f"{source_code}: access_failed - {reason}")
-                continue
-            listings = await connector.search_jobs(criteria)
-            if connector.last_access_error:
-                errors.append(f"{source_code}: access_failed - {connector.last_access_error}")
-                continue
-            max_details = int(criteria.get("max_details_per_portal", 10))
-            for idx, item in enumerate(listings):
-                item.setdefault("source_code", source_code)
-                if idx < max_details and item.get("job_url"):
-                    try:
-                        details = await connector.extract_job_details(item["job_url"])
-                        desc = (details.get("description_raw") or "").strip()
-                        if desc:
-                            item["description_raw"] = desc
-                            item["description_extracted"] = True
-                        else:
-                            item["description_extracted"] = False
-                        if details.get("location") and not item.get("location"):
-                            item["location"] = details["location"]
-                    except Exception as det_exc:
-                        logger.debug("Detail extraction failed on %s for %s: %s", source_code, item.get("job_url"), det_exc)
-                        item["description_extracted"] = False
-                discovered.append(item)
-        except Exception as exc:
-            logger.warning("Discovery error on %s: %s", source_code, exc)
-            errors.append(f"{source_code}: {exc}")
-        finally:
-            try:
-                await connector.close()
-            except Exception:
-                pass
-
-    return {"discovered_jobs": discovered, "errors": errors}
+    collected = await collect_portal_listings(
+        portals=sources,
+        criteria=criteria,
+        max_details_per_portal=int(criteria.get("max_details_per_portal", 10)),
+    )
+    errors.extend(collected["errors"])
+    return {"discovered_jobs": collected["discovered_items"], "errors": errors}
 
 
 async def ingest_and_score(state: JobAgentState) -> Dict[str, Any]:

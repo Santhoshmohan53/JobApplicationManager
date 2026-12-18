@@ -5,7 +5,7 @@ detail extraction, and session status.
 """
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
-from app.browser.browser_manager import BrowserManager
+from app.browser.browser_manager import BrowserManager, is_platform_in_cooldown
 from app.core.logging_config import logger
 
 class JobSourceConnector(ABC):
@@ -15,6 +15,30 @@ class JobSourceConnector(ABC):
         self.browser_manager = BrowserManager(profile_name=source_code)
         self.is_authenticated = False
         self.last_access_error: Optional[str] = None
+        self.last_refusal: Optional[Dict[str, Any]] = None
+
+    def _check_cooldown_before_connect(self) -> bool:
+        """Return False and set last_access_error if platform is in refusal cooldown."""
+        cooldown = is_platform_in_cooldown(self.source_code)
+        if cooldown:
+            self.last_refusal = {"refused": True, **cooldown}
+            self.last_access_error = f"Platform refusal cooldown ({cooldown['remaining_seconds']}s left): {cooldown['reason']}"
+            logger.warning("Skipping '%s' during refusal cooldown: %s", self.source_code, self.last_access_error)
+            return False
+        return True
+
+    async def _guard_page_access(self, response_status: Optional[int] = None) -> bool:
+        """Check for platform refusal and verification challenges; return True if clear."""
+        refusal = await self.browser_manager.check_for_platform_refusal(response_status=response_status)
+        if refusal.get("refused"):
+            self.last_refusal = refusal
+            self.last_access_error = refusal["reason"]
+            return False
+        challenge = await self.browser_manager.check_for_captcha_or_challenge()
+        if challenge.get("challenge_detected"):
+            self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
+            return False
+        return True
 
     @abstractmethod
     async def connect(self) -> bool:

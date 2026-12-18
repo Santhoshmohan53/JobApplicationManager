@@ -13,13 +13,13 @@ class IndeedConnector(JobSourceConnector):
 
     async def connect(self) -> bool:
         self.last_access_error = None
+        self.last_refusal = None
+        if not self._check_cooldown_before_connect():
+            return False
         try:
             page = await self.browser_manager.initialize()
             resp = await page.goto(self.base_url, wait_until="domcontentloaded")
-            challenge = await self.browser_manager.check_for_captcha_or_challenge()
-            if challenge["challenge_detected"]:
-                self.last_access_error = f"Verification challenge: {challenge.get('indicators')}"
-                logger.warning("Indeed presented Cloudflare or captcha challenge: %s", challenge)
+            if not await self._guard_page_access(resp.status if resp else None):
                 return False
             title = (await page.title() or "").strip()
             if (resp and resp.status >= 400) or "blocked" in title.lower() or "access denied" in title.lower():
@@ -35,20 +35,38 @@ class IndeedConnector(JobSourceConnector):
 
     async def authenticate(self, credentials: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         page = await self.browser_manager.initialize()
-        resp = await page.goto(f"{self.base_url}/account", wait_until="domcontentloaded")
+        resp = await page.goto("https://myjobs.indeed.com", wait_until="domcontentloaded")
         challenge = await self.browser_manager.check_for_captcha_or_challenge()
         if challenge["challenge_detected"]:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": "Cloudflare / Bot Challenge"}
 
+        current_url = page.url or ""
+        parsed = urllib.parse.urlparse(current_url)
+        host = (parsed.netloc or "").lower()
+        path = (parsed.path or "").lower()
         title = (await page.title() or "").lower()
-        content = (await page.content()).lower()
+        content = (await page.content() or "").lower()
+
         if (resp and resp.status >= 400) or "blocked" in title or "access denied" in title:
+            self.is_authenticated = False
             return {"authenticated": False, "requires_manual_login": True, "reason": f"HTTP {resp.status if resp else 'unknown'} ({title})"}
 
-        if "sign in" not in content and "login" not in content:
+        if "secure.indeed.com" in host or any(m in path for m in ("/auth", "/login", "/account/login")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Redirected to auth"}
+
+        if any(marker in content for marker in ("sign in", "log in", "create an account")):
+            self.is_authenticated = False
+            return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "Login prompt visible"}
+
+        positive_markers = ("sign out", "log out", "account settings", "my jobs", "email address")
+        if any(marker in content for marker in positive_markers):
             self.is_authenticated = True
             return {"authenticated": True, "user": "Session active"}
-        return {"authenticated": False, "requires_manual_login": True}
+
+        self.is_authenticated = False
+        return {"authenticated": False, "requires_manual_login": True, "current_url": current_url, "reason": "No authenticated account markers"}
 
     async def search_jobs(self, criteria: Dict[str, Any]) -> List[Dict[str, Any]]:
         self.last_access_error = None

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from app.agent.graph import CONNECTOR_REGISTRY
+from app.browser.browser_manager import is_platform_in_cooldown
 from app.core.logging_config import logger
 from app.core.workflow import ApplicationWorkflow
 from app.database.database import SessionLocal
@@ -40,34 +41,29 @@ def ensure_job_sources(db: Session, portals: List[str]) -> Dict[str, JobSource]:
     return sources
 
 
-async def run_multi_portal_discovery(
-    candidate_id: int,
+async def collect_portal_listings(
+    portals: Optional[List[str]],
     criteria: Dict[str, Any],
-    portals: Optional[List[str]] = None,
     max_details_per_portal: int = 10,
-    min_score_for_prepare: float = 70.0,
 ) -> Dict[str, Any]:
-    """
-    Execute multi-portal discovery -> extraction -> matching/eligibility -> ranking -> preparation.
-    Records access failures separately from zero search results.
-    Never prepares applications for ineligible or needs-confirmation vacancies.
-    """
-    started = time.perf_counter()
+    """Unified portal discovery + detail extraction shared by dashboard API, CLI, and LangGraph."""
     target_portals = portals or list(DEFAULT_PORTALS)
-
     portal_reports: List[Dict[str, Any]] = []
     discovered_items: List[Dict[str, Any]] = []
+    errors: List[str] = []
 
     for source_code in target_portals:
         connector_cls = CONNECTOR_REGISTRY.get(source_code)
         if not connector_cls:
+            err = f"No connector registered for '{source_code}'"
+            errors.append(err)
             portal_reports.append({
                 "portal": source_code,
                 "adapter_implemented": False,
                 "status": "access_failed",
                 "vacancies_found": 0,
                 "descriptions_extracted": 0,
-                "error": f"No connector registered for '{source_code}'",
+                "error": err,
             })
             continue
 
@@ -75,18 +71,21 @@ async def run_multi_portal_discovery(
         try:
             connected = await connector.connect()
             if not connected:
+                err = connector.last_access_error or "Connector unreachable or blocked"
+                errors.append(f"{source_code}: access_failed - {err}")
                 portal_reports.append({
                     "portal": source_code,
                     "adapter_implemented": True,
                     "status": "access_failed",
                     "vacancies_found": 0,
                     "descriptions_extracted": 0,
-                    "error": connector.last_access_error or "Connector unreachable or blocked",
+                    "error": err,
                 })
                 continue
 
             listings = await connector.search_jobs(criteria)
             if connector.last_access_error:
+                errors.append(f"{source_code}: access_failed - {connector.last_access_error}")
                 portal_reports.append({
                     "portal": source_code,
                     "adapter_implemented": True,
@@ -104,6 +103,11 @@ async def run_multi_portal_discovery(
                 item["description_error"] = None
 
                 if idx < max_details_per_portal and item.get("job_url"):
+                    cooldown = is_platform_in_cooldown(source_code)
+                    if cooldown:
+                        item["description_error"] = cooldown["reason"]
+                        errors.append(f"{source_code}: platform_refusal - {cooldown['reason']}")
+                        break
                     try:
                         details = await connector.extract_job_details(item["job_url"])
                         desc = (details.get("description_raw") or "").strip()
@@ -132,6 +136,7 @@ async def run_multi_portal_discovery(
             })
         except Exception as exc:
             logger.warning("Portal discovery error on %s: %s", source_code, exc)
+            errors.append(f"{source_code}: {exc}")
             portal_reports.append({
                 "portal": source_code,
                 "adapter_implemented": True,
@@ -145,6 +150,35 @@ async def run_multi_portal_discovery(
                 await connector.close()
             except Exception:
                 pass
+
+    return {
+        "discovered_items": discovered_items,
+        "portal_reports": portal_reports,
+        "errors": errors,
+    }
+
+
+async def run_multi_portal_discovery(
+    candidate_id: int,
+    criteria: Dict[str, Any],
+    portals: Optional[List[str]] = None,
+    max_details_per_portal: int = 10,
+    min_score_for_prepare: float = 70.0,
+) -> Dict[str, Any]:
+    """
+    Execute multi-portal discovery -> extraction -> matching/eligibility -> ranking -> preparation.
+    Records access failures separately from zero search results.
+    Never prepares applications for ineligible or needs-confirmation vacancies.
+    """
+    started = time.perf_counter()
+    target_portals = portals or list(DEFAULT_PORTALS)
+    collected = await collect_portal_listings(
+        portals=target_portals,
+        criteria=criteria,
+        max_details_per_portal=max_details_per_portal,
+    )
+    portal_reports = collected["portal_reports"]
+    discovered_items = collected["discovered_items"]
 
     # Stage 2: Ingest, deduplicate, match, rank, and prepare applications
     workflow = ApplicationWorkflow()

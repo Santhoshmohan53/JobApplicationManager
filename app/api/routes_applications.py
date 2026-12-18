@@ -124,6 +124,50 @@ async def prepare_application(job_id: int, candidate_id: int, db: Session = Depe
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+@router.post("/batch-approve")
+def batch_approve_applications(
+    payload: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+):
+    """
+    One-click batch approval for QUEUED_FOR_APPROVAL applications.
+    Binds each approved item to its own exact SHA-256 form_hash via ApprovalManager.
+    """
+    app_ids: List[str] = list(payload.get("application_ids") or [])
+    approve_all_queued: bool = bool(payload.get("approve_all_queued", False))
+    comments: str = str(payload.get("comments") or "Batch approved by user")
+    min_score = payload.get("min_score")
+
+    if not app_ids and approve_all_queued:
+        q = db.query(Application).filter(Application.status == "QUEUED_FOR_APPROVAL")
+        for a in q.all():
+            if min_score is not None:
+                sc = db.query(JobScore).filter(
+                    JobScore.job_id == a.job_id,
+                    JobScore.candidate_id == a.candidate_id,
+                ).first()
+                if not sc or float(sc.overall_score) < float(min_score):
+                    continue
+            app_ids.append(a.id)
+
+    approved: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    for aid in app_ids:
+        try:
+            app = ApprovalManager.approve_application(db, aid, approved_by="user", comments=comments)
+            approved.append({"application_id": app.id, "new_status": app.status})
+        except Exception as exc:
+            skipped.append({"application_id": aid, "reason": str(exc)})
+
+    return {
+        "status": "success",
+        "approved_count": len(approved),
+        "skipped_count": len(skipped),
+        "approved": approved,
+        "skipped": skipped,
+    }
+
+
 @router.post("/{application_id}/approve")
 def approve_application(application_id: str, comments: str = "", db: Session = Depends(get_db)):
     """Explicit human approval transition."""
@@ -147,6 +191,18 @@ async def submit_application(application_id: str, method: str = "AUTOMATED", db:
     """Submit application (guardrail checks approval before executing)."""
     try:
         app = await SubmissionManager.submit_application(db, application_id, submission_method=method)
+        return {"status": "success", "application_id": app.id, "new_status": app.status, "result": app.submission_result}
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/{application_id}/resume")
+async def resume_application(application_id: str, db: Session = Depends(get_db)):
+    """Resume a CAPTCHA-paused application using its preserved browser session."""
+    try:
+        app = await SubmissionManager.resume_application(db, application_id)
         return {"status": "success", "application_id": app.id, "new_status": app.status, "result": app.submission_result}
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
@@ -189,17 +245,29 @@ def mark_applied_copilot(
             detail=f"Application {application_id} has not been explicitly approved (current status: {app.status}).",
         )
 
-    body = payload or {}
+    if app.status == "APPROVED":
+        is_exact_approved, approval_reason = ApprovalManager.verify_exact_form_approval(db, app)
+        if not is_exact_approved:
+            raise HTTPException(status_code=403, detail=approval_reason)
+
+    body = payload if isinstance(payload, dict) else {}
     conf_text = (confirmation_text or body.get("confirmation_text") or "").strip()
     shot_path = (proof_screenshot or body.get("proof_screenshot") or "").strip()
     ev_url = (evidence_url or body.get("evidence_url") or "").strip()
     method_val = (body.get("method") or method or "COPILOT_EXTENSION").strip()
 
-    has_valid_shot = bool(shot_path and Path(shot_path).exists())
-    if not (len(conf_text) >= 5 or has_valid_shot or ev_url.startswith("http")):
+    has_valid_shot = bool(shot_path and Path(shot_path).is_file() and Path(shot_path).stat().st_size > 0)
+    conf_low = conf_text.lower()
+    has_employer_confirmation = len(conf_text) >= 8 and any(
+        m in conf_low for m in ("submitted", "sent", "applied", "confirmed", "thank you", "received", "reference")
+    )
+    if not (has_employer_confirmation or (has_valid_shot and (len(conf_text) >= 5 or ev_url.startswith("http")))):
         raise HTTPException(
             status_code=400,
-            detail="Verified submission evidence (confirmation_text, existing proof_screenshot, or evidence_url) is required.",
+            detail=(
+                "Verified submission evidence is required: provide employer confirmation_text "
+                "or an existing non-empty proof_screenshot with confirmation details."
+            ),
         )
 
     old_status = app.status

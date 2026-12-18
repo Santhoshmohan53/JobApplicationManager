@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.applications.approval_manager import ApprovalManager
 from app.applications.submission_manager import SubmissionManager
 from app.browser.applicator import SubmissionOutcome
 from app.database.database import Base
@@ -46,10 +47,12 @@ def _seed_application(db, source_code="linkedin", status="APPROVED"):
         id=str(uuid.uuid4()),
         job_id=job.id,
         candidate_id=cand.id,
-        status=status,
+        status="QUEUED_FOR_APPROVAL" if status == "APPROVED" else status,
     )
     db.add(app)
     db.commit()
+    if status == "APPROVED":
+        app = ApprovalManager.approve_application(db, app.id, approved_by="test_user")
     return app
 
 
@@ -67,17 +70,19 @@ def test_manual_assisted_never_marks_submitted(db_session):
 
 
 @pytest.mark.parametrize("source_code", ["linkedin", "indeed", "naukri_gulf", "foundit"])
-def test_automated_submission_verified_sets_submitted(db_session, monkeypatch, source_code):
+def test_automated_submission_verified_sets_submitted(db_session, monkeypatch, tmp_path, source_code):
     from app.config import settings
     monkeypatch.setattr(settings, "SUBMISSION_STOP_BEFORE_SUBMIT", False)
     app = _seed_application(db_session, source_code=source_code, status="APPROVED")
+    proof_file = tmp_path / f"{app.id}.png"
+    proof_file.write_bytes(b"png-proof-bytes")
 
     async def fake_submit(self, **kwargs):
         return SubmissionOutcome(
             status="SUBMITTED",
             method="AUTOMATED_BROWSER_USE",
-            message=f"Confirmed on {source_code}",
-            proof_screenshot=f"logs/submissions/{app.id}.png",
+            message=f"Application submitted and confirmed on {source_code}",
+            proof_screenshot=str(proof_file),
         )
 
     from app.browser.connectors.base import JobSourceConnector
@@ -86,7 +91,7 @@ def test_automated_submission_verified_sets_submitted(db_session, monkeypatch, s
     updated = asyncio.run(SubmissionManager.submit_application(db_session, app.id, submission_method="AUTOMATED"))
     assert updated.status == "SUBMITTED"
     assert updated.applied_at is not None
-    assert "logs/submissions/" in updated.submission_result
+    assert str(proof_file) in updated.submission_result
 
 
 def test_stop_before_submit_blocks_submitted_state(db_session, monkeypatch):

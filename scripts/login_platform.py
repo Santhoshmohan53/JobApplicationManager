@@ -48,11 +48,21 @@ async def login_single_platform(source_code: str, non_interactive: bool = False)
             await asyncio.to_thread(input)
         with SessionLocal() as db:
             SessionManager.record_session_activity(
-                db, source_code=source_code, status="ACTIVE", is_logged_in=True
+                db, source_code=source_code, status="IDLE", is_logged_in=False
             )
-        print(f"[{source_code}] Session saved to data/browser_profiles/{source_code}.")
     finally:
         await bm.close()
+
+    with SessionLocal() as db:
+        auth_result = await SessionManager.verify_and_record_live_session(db, source_code=source_code)
+
+    if auth_result.get("authenticated"):
+        print(f"[{source_code}] Verified authenticated session saved to data/browser_profiles/{source_code}.")
+    else:
+        print(
+            f"[{source_code}] WARNING: Login was NOT verified ({auth_result.get('reason', 'not signed in')}). "
+            f"Session marked is_logged_in=False."
+        )
 
 
 async def main() -> None:
