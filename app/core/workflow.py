@@ -11,6 +11,7 @@ from app.matching.job_matcher import JobMatcher
 from app.matching.posting_guard import analyze_posting
 from app.matching.liveness import detect_repost_and_changes
 from app.applications.application_manager import ApplicationManager
+from app.database.models import Application
 from app.database.repositories import JobRepository, CandidateRepository
 from app.config import settings
 from app.core.logging_config import logger

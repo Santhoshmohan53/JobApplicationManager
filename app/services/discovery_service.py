@@ -15,14 +15,14 @@ from app.database.database import SessionLocal
 from app.database.models import Application, Job, JobScore, JobSource
 
 
-DEFAULT_PORTALS = ["linkedin", "indeed", "foundit", "monster"]
+DEFAULT_PORTALS = ["linkedin", "indeed", "naukri_gulf", "foundit"]
 
 
 def ensure_job_sources(db: Session, portals: List[str]) -> Dict[str, JobSource]:
     """Ensure JobSource rows exist for all configured portals without modifying existing rows."""
     defaults = {
         "linkedin": ("LinkedIn", "https://www.linkedin.com"),
-        "indeed": ("Indeed", "https://www.indeed.com"),
+        "indeed": ("Indeed", "https://ae.indeed.com"),
         "foundit": ("Foundit", "https://www.founditgulf.com"),
         "monster": ("Monster Jobs", "https://www.monster.com"),
         "naukri_gulf": ("Naukri Gulf", "https://www.naukrigulf.com"),

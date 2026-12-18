@@ -9,7 +9,7 @@ from app.core.logging_config import logger
 
 class IndeedConnector(JobSourceConnector):
     def __init__(self):
-        super().__init__(source_code="indeed", base_url="https://www.indeed.com")
+        super().__init__(source_code="indeed", base_url="https://ae.indeed.com")
 
     async def connect(self) -> bool:
         self.last_access_error = None

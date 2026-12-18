@@ -41,7 +41,17 @@ def _deterministic_cover_letter_paragraphs(candidate_profile: Dict[str, Any], jo
     ]
     skills = candidate_profile.get("skills", [])
     if skills:
-        top_skills = ", ".join(skills[:6])
+        job_text = f"{title} {job_details.get('description') or ''}".lower()
+        # Prioritize skills relevant to the vacancy text rather than arbitrary alphabetical order
+        ranked_skills = sorted(
+            skills,
+            key=lambda s: (
+                0 if str(s).lower() in job_text else 1,
+                str(s).lower() in ("python", "sql", "data analysis"),
+                str(s).lower(),
+            ),
+        )
+        top_skills = ", ".join(ranked_skills[:6])
         paragraphs.append(
             f"Across my career, I have delivered results in key areas including {top_skills}, "
             "directly supporting the core objectives outlined for this role."
