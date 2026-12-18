@@ -96,6 +96,8 @@ class JobSourceRepository:
             {"code": "indeed", "name": "Indeed", "base_url": "https://www.indeed.com"},
             {"code": "naukri_gulf", "name": "Naukri Gulf", "base_url": "https://www.naukrigulf.com"},
             {"code": "foundit", "name": "Foundit", "base_url": "https://www.founditgulf.com"},
+            {"code": "bayt", "name": "Bayt", "base_url": "https://www.bayt.com"},
+            {"code": "gulftalent", "name": "GulfTalent", "base_url": "https://www.gulftalent.com"},
         ]
         for src in default_sources:
             existing = db.query(JobSource).filter(JobSource.code == src["code"]).first()

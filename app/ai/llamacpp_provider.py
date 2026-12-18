@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.config import settings
 from app.ai.provider_base import AIProviderBase
+from app.ai.prompts import templates
 from app.core.logging_config import logger
 
 

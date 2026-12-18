@@ -10,6 +10,7 @@ from app.database.models import Application, Job, Candidate, Resume, Application
 from app.database.repositories import ApplicationRepository
 from app.documents.profile_manager import ProfileManager
 from app.documents.document_generator import DocumentGenerator
+from app.documents.fact_verifier import verify_generated_claims
 from app.ai.model_router import model_router
 from app.core.logging_config import logger
 
@@ -96,23 +97,36 @@ class ApplicationManager:
             "description": job.description_raw
         }
 
-        ai_provider = model_router.get_provider("drafting")
+        ai_provider = await model_router.resolve_active_provider("drafting")
 
-        # Generate vacancy-specific cover letter if requested
+        # Generate tailored cover letter + ATS CV PDF with fact & ATS verification
         cover_letter_path = None
-        if generate_cover_letter:
-            custom_body = None
-            if hasattr(ai_provider, "draft_cover_letter_body"):
-                try:
-                    custom_body = await ai_provider.draft_cover_letter_body(cand_profile, job_details)
-                except Exception as e:
-                    logger.warning("Vacancy-specific cover letter LLM drafting failed (%s); falling back to skill-ranked renderer.", e)
-            try:
-                cover_letter_path = DocumentGenerator.generate_cover_letter(
-                    cand_profile, job_details, custom_body=custom_body
+        cv_pdf_path = None
+        cv_html_path = None
+        doc_bundle_summary = "None"
+        source_cv_text = primary_resume.raw_text if primary_resume else ""
+        try:
+            if generate_cover_letter:
+                bundle = await DocumentGenerator.generate_tailored_application_docs(
+                    candidate_profile=cand_profile,
+                    job_details=job_details,
+                    ai_provider=ai_provider,
+                    source_cv_text=source_cv_text,
+                    render_pdf=True,
                 )
-            except Exception as e:
-                logger.warning("Could not generate cover letter docx: %s", e)
+                cover_letter_path = bundle["cover_letter_docx"]
+                cv_pdf_path = bundle.get("cv_pdf")
+                cv_html_path = bundle.get("cv_html")
+                fact_ok = bundle["fact_verification"]["passed"]
+                ats_ok = bundle["ats_verification"].get("passed", False)
+                doc_bundle_summary = (
+                    f"Cover letter: {cover_letter_path.name} | "
+                    f"ATS CV PDF: {cv_pdf_path.name if cv_pdf_path else 'None'} | "
+                    f"ATS CV HTML: {cv_html_path.name if cv_html_path else 'None'} | "
+                    f"FactCheck={'PASS' if fact_ok else 'WARN'} | ATS={'PASS' if ats_ok else 'WARN'}"
+                )
+        except Exception as e:
+            logger.warning("Could not generate tailored application docs: %s", e)
 
         # Handle questionnaire answers first so we can gate approval readiness
         questions = custom_questions or [
@@ -140,13 +154,17 @@ class ApplicationManager:
             resume_id=primary_resume.id if primary_resume else None,
             status=app_status,
             submission_method="MANUAL_ASSISTED",
-            notes=f"Cover letter: {cover_letter_path.name if cover_letter_path else 'None'}"
+            notes=doc_bundle_summary,
         )
         db.add(app)
         db.flush()
 
         for q_text in questions:
             ans_text = (drafted_answers.get(q_text) or "NEEDS_USER_INPUT: Answer missing.").strip()
+            if ans_text and not ans_text.startswith("NEEDS_USER_INPUT"):
+                claim_check = verify_generated_claims(ans_text, cand_profile, source_cv_text)
+                if not claim_check["passed"]:
+                    ans_text = f"NEEDS_USER_INPUT: Answer failed claim verification ({claim_check.get('issues', [])})."
             db.add(ApplicationAnswer(
                 application_id=app.id,
                 question_text=q_text,

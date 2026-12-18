@@ -26,15 +26,21 @@ function switchTab(tabName) {
 
 async function refreshDashboard() {
   try {
-    const [countsRes, jobsRes, queueRes] = await Promise.all([
+    const [countsRes, jobsRes, queueRes, dueRes, gapsRes, calRes] = await Promise.all([
       fetch("/api/applications/counts"),
       fetch("/api/jobs?limit=100"),
-      fetch("/api/applications?status=QUEUED_FOR_APPROVAL&limit=10")
+      fetch("/api/applications?status=QUEUED_FOR_APPROVAL&limit=10"),
+      fetch("/api/applications/followups/due"),
+      fetch("/api/jobs/analytics/skill-gaps"),
+      fetch("/api/jobs/analytics/calibration")
     ]);
 
     const counts = await countsRes.json();
     const jobs = await jobsRes.json();
     const queuedApps = await queueRes.json();
+    const dueFollowups = dueRes.ok ? await dueRes.json() : [];
+    const gaps = gapsRes.ok ? await gapsRes.json() : { top_missing_skills: [] };
+    const cal = calRes.ok ? await calRes.json() : { bands: {} };
 
     document.getElementById("metric-jobs-total").innerText = jobs.length;
     document.getElementById("metric-apps-queued").innerText = counts.QUEUED_FOR_APPROVAL || 0;
@@ -42,6 +48,30 @@ async function refreshDashboard() {
     document.getElementById("metric-apps-submitted").innerText = counts.SUBMITTED || 0;
     document.getElementById("metric-apps-verify").innerText = counts.REQUIRES_VERIFICATION || 0;
     document.getElementById("metric-apps-interviews").innerText = (counts.INTERVIEW || 0) + (counts.OFFER || 0);
+    const dueEl = document.getElementById("metric-followups-due");
+    if (dueEl) dueEl.innerText = dueFollowups.length;
+
+    const analyticsEl = document.getElementById("overview-analytics-summary");
+    if (analyticsEl) {
+      const topGaps = (gaps.top_missing_skills || []).slice(0, 5).map(g => `${escapeHtml(g.skill)} (${g.count})`).join(", ") || "None detected yet";
+      const band70 = cal.bands && cal.bands["70_to_100"];
+      const highBand = (band70 && band70.total > 0) ? `${Math.round((band70.advance_rate || 0) * 100)}%` : "N/A";
+      analyticsEl.innerHTML = `<strong>Top Skill Gaps:</strong> ${topGaps} &nbsp;|&nbsp; <strong>70-100 Score Advance Rate:</strong> ${highBand}`;
+    }
+
+    const followupsEl = document.getElementById("overview-followups-due");
+    if (followupsEl) {
+      if (!dueFollowups.length) {
+        followupsEl.innerHTML = `<span style="color: var(--text-muted);">No follow-ups currently due.</span>`;
+      } else {
+        followupsEl.innerHTML = `<strong>Due Follow-Ups:</strong>` + dueFollowups.map(f => `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:0.4rem;">
+            <span>${escapeHtml(f.job_title)} @ ${escapeHtml(f.company)} — ${escapeHtml(f.action_required)}</span>
+            <button class="btn btn-secondary" onclick="completeFollowup(${f.id})">Mark Done</button>
+          </div>
+        `).join("");
+      }
+    }
 
     const queueTbody = document.getElementById("overview-queue-table");
     if (!queuedApps.length) {
@@ -193,13 +223,39 @@ async function openJobModal(jobId) {
     document.getElementById("modal-job-company").innerText = `${j.company} · ${j.location || 'Location Not Specified'} · Platform: ${j.source}`;
     
     const scoreBox = document.getElementById("modal-job-score-box");
+    const hostBadge = `<span class="badge ${j.host_classification === 'unverified' ? 'badge-warning' : 'badge-info'}">Host: ${escapeHtml(j.host_classification || 'unknown')}</span>`;
+    const guardBadge = j.security_verdict === 'warning'
+      ? `<span class="badge badge-danger">PostingGuard Warning</span>`
+      : `<span class="badge badge-success">PostingGuard Clean</span>`;
+    const repostBadge = (j.repost_info && j.repost_info.is_repost)
+      ? `<span class="badge badge-danger">Repost (${j.repost_info.repost_count}x)</span>`
+      : "";
+    const badgesRow = `<div style="margin-bottom: 0.4rem; display: flex; flex-wrap: wrap; gap: 0.4rem;">${hostBadge} ${guardBadge} ${repostBadge}</div>`;
     if (j.score) {
       scoreBox.innerHTML = `
+        ${badgesRow}
         <strong>Match Score: ${j.score.overall_score}/100</strong> (Eligible: ${j.score.is_eligible ? 'Yes' : 'No'})<br>
         <span style="font-size: 0.8rem; color: var(--text-muted);">${escapeHtml(j.score.explanation || '')}</span>
       `;
     } else {
-      scoreBox.innerHTML = `<em>Match score pending calculation.</em>`;
+      scoreBox.innerHTML = `${badgesRow}<em>Match score pending calculation.</em>`;
+    }
+
+    const liveBtn = document.getElementById("btn-modal-liveness");
+    if (liveBtn) {
+      liveBtn.onclick = async () => {
+        try {
+          const lres = await fetch(`/api/jobs/${j.id}/liveness`);
+          const ldata = await lres.json();
+          if (!lres.ok) {
+            alert(`Liveness check error: ${ldata.detail || 'Unknown error'}`);
+            return;
+          }
+          alert(`Liveness: ${ldata.liveness.status.toUpperCase()} (${ldata.liveness.reason})`);
+        } catch (err) {
+          alert(`Liveness request failed: ${err}`);
+        }
+      };
     }
 
     document.getElementById("modal-job-desc").innerText = j.description_raw;
@@ -234,15 +290,23 @@ async function openAppModal(appId) {
       </li>
     `).join("");
 
+    const docs = app.generated_docs || {};
+    const docLinks = [];
+    if (docs.cover_letter_docx) docLinks.push(`<a class="btn btn-secondary" href="/api/applications/${app.id}/documents/cover_letter_docx" target="_blank">Cover Letter (.docx)</a>`);
+    if (docs.cv_pdf) docLinks.push(`<a class="btn btn-secondary" href="/api/applications/${app.id}/documents/cv_pdf" target="_blank">Tailored CV (.pdf)</a>`);
+
     document.getElementById("modal-app-details").innerHTML = `
       <p><strong>Company:</strong> ${app.job ? escapeHtml(app.job.company) : ''}</p>
       <p><strong>Status:</strong> <span class="badge badge-warning">${app.status}</span></p>
       <p><strong>Notes:</strong> ${escapeHtml(app.notes || 'None')}</p>
+      ${docLinks.length ? `<div style="margin-top:0.6rem; display:flex; gap:0.5rem;">${docLinks.join("")}</div>` : ''}
       <h4 style="margin-top: 1rem;">Drafted Questionnaire Answers:</h4>
       ${answersHtml || '<p style="color: var(--text-muted);">None</p>'}
       <h4 style="margin-top: 1.2rem;">Application Event History:</h4>
       <ul style="margin-top: 0.5rem; padding-left: 1.2rem;">${historyHtml}</ul>
     `;
+    const prepBox = document.getElementById("modal-interview-prep-box");
+    if (prepBox) { prepBox.style.display = "none"; prepBox.innerHTML = ""; }
 
     const approveBtn = document.getElementById("btn-modal-approve");
     const rejectBtn = document.getElementById("btn-modal-reject");
@@ -478,6 +542,62 @@ async function triggerManualBackup() {
 
 function exportExcel() {
   window.open("/api/applications/export/excel", "_blank");
+}
+
+async function loadCurrentAppInterviewPrep() {
+  if (!currentAppId) return;
+  try {
+    const res = await fetch(`/api/applications/${currentAppId}/interview-prep`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      alert(`Interview prep error: ${data.detail}`);
+      return;
+    }
+    const qs = (data.likely_questions || []).map(q => `<li><strong>${escapeHtml(q.question)}</strong> (${escapeHtml(q.focus)})</li>`).join("");
+    const bridges = (data.gap_bridges || []).map(b => `<li><strong>${escapeHtml(b.skill)}:</strong> ${escapeHtml(b.strategy)}</li>`).join("");
+    const prepBox = document.getElementById("modal-interview-prep-box");
+    if (prepBox) {
+      prepBox.style.display = "block";
+      prepBox.innerHTML = `
+        <strong>Interview Prep: ${escapeHtml(data.job_title)} @ ${escapeHtml(data.company)}</strong>
+        <p style="margin-top:0.4rem;"><strong>Strengths:</strong> ${escapeHtml((data.matching_strengths || []).join(", ") || "N/A")}</p>
+        ${bridges ? `<p style="margin-top:0.4rem;"><strong>Gap Bridges:</strong></p><ul style="padding-left:1.2rem;">${bridges}</ul>` : ""}
+        <p style="margin-top:0.4rem;"><strong>Likely Questions:</strong></p><ul style="padding-left:1.2rem;">${qs}</ul>
+        ${data.ai_coaching_notes ? `<p style="margin-top:0.4rem;"><strong>AI Coaching Notes:</strong><br>${escapeHtml(data.ai_coaching_notes)}</p>` : ""}
+      `;
+    }
+  } catch (e) {
+    alert(`Error: ${e}`);
+  }
+}
+
+async function scheduleCurrentAppCadence() {
+  if (!currentAppId) return;
+  try {
+    const res = await fetch(`/api/applications/${currentAppId}/followups/cadence`, { method: "POST" });
+    const data = await res.json();
+    if (res.ok) {
+      const msg = data.already_scheduled
+        ? `Follow-up cadence already exists (${data.scheduled_count} total reminders).`
+        : `Scheduled ${data.newly_scheduled_count} follow-up reminder(s) (Day 3 / 7 / 14).`;
+      alert(msg);
+      refreshDashboard();
+    } else {
+      alert(`Cadence error: ${data.detail}`);
+    }
+  } catch (e) {
+    alert(`Error: ${e}`);
+  }
+}
+
+async function completeFollowup(followupId) {
+  try {
+    const res = await fetch(`/api/applications/followups/${followupId}/complete`, { method: "POST" });
+    if (res.ok) refreshDashboard();
+    else alert("Could not mark follow-up as completed.");
+  } catch (e) {
+    alert(`Error: ${e}`);
+  }
 }
 
 function closeModal(id) {

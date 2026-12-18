@@ -19,7 +19,17 @@ async def get_system_status(db: Session = Depends(get_db)):
     """Comprehensive system status report for dashboard and monitoring."""
     integrity = check_database_integrity()
     routing_status = await model_router.get_routing_status()
-    ai_health = routing_status["tier1_primary_reasoner"]["health"]
+    mode = routing_status.get("provider_mode", settings.AI_PROVIDER)
+    active_health = (
+        routing_status["llamacpp_provider"]["health"]
+        if mode == "llamacpp"
+        else routing_status["tier1_primary_reasoner"]["health"]
+    )
+    configured_model = settings.LLAMACPP_MODEL if mode == "llamacpp" else settings.OLLAMA_MODEL
+    if mode == "auto" and active_health.get("status") != "online":
+        if routing_status["llamacpp_provider"]["health"].get("status") == "online":
+            active_health = routing_status["llamacpp_provider"]["health"]
+            configured_model = settings.LLAMACPP_MODEL
 
     recent_errors = db.query(SystemEvent).filter(
         SystemEvent.severity.in_(["ERROR", "CRITICAL"])
@@ -38,13 +48,15 @@ async def get_system_status(db: Session = Depends(get_db)):
             "integrity": integrity
         },
         "ai_provider": {
-            "provider": settings.AI_PROVIDER,
-            "health": ai_health,
-            "architecture": "Bare-Metal llama.cpp (:8089)" if settings.AI_PROVIDER == "llamacpp" else "Ollama Dual-Tier Router",
+            "provider": routing_status.get("provider_mode", settings.AI_PROVIDER),
+            "mode": routing_status.get("provider_mode", settings.AI_PROVIDER),
+            "health": active_health,
+            "architecture": "Bare-Metal llama.cpp (:8089)" if mode == "llamacpp" else "Dynamic Multi-Provider Router (Ollama + llama.cpp)",
             "tier1_primary_reasoner": routing_status["tier1_primary_reasoner"],
             "tier2_fast_extractor": routing_status["tier2_fast_extractor"],
-            "configured_model": model_router.primary_model_name,
-            "fast_model": model_router.fast_model_name
+            "llamacpp_provider": routing_status["llamacpp_provider"],
+            "configured_model": configured_model,
+            "fast_model": routing_status["tier2_fast_extractor"]["model"],
         },
         "browser_automation": {
             "headless": settings.BROWSER_HEADLESS,
